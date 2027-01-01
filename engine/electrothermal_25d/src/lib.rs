@@ -56,7 +56,7 @@
 //!
 //! It knows no boards, pins or limits. Lengths are in metres.
 //!
-//! @design(board_power)
+//! @design(electrothermal_25d)
 
 mod mesher;
 mod method;

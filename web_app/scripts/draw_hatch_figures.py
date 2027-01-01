@@ -6,31 +6,22 @@ Run it again when the solver changes, with `em_lab` built (see `CONTRIBUTING.md`
 
 `rounds.svg`, `current.svg` and `convergence.svg` aren't drawn here. They show the solver on its way, and it only
 keeps its last round now. Commit ba59a5b still has what drew them.
-
-The doc includes the SVGs, so that their text follows the theme of the page. Pictures of cells are
-see-through where there is no copper, which works on a light and on a dark page.
 """
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Iterable, Sequence
 import math
-from pathlib import Path
-import struct
-import zlib
 
 import numpy as np
-from numpy.typing import NDArray
 
 from em_lab import transmission_line_2d
 from em_lab.line_design import LineConfig, PlaneHatch
 from em_lab.pcb_stackup import PcbStackup, StackupLayer
 from em_lab.planar_mom import PlanarSolve
 
-Reals = NDArray[np.float64]
+from svg_figures import AMBER, BLUE, FAINT, FULL_WIDTH, GRAY, MUTED, RED, STRONG, Reals, arrow, line, path, png, rgb, text, write
 
-OUTPUT = Path(__file__).resolve().parents[1] / "docs" / "svgs" / "hatched_planes"
 MM = 1e-3
 EPSILON_0 = 8.8541878128e-12
 
@@ -40,9 +31,6 @@ HEIGHT_M = 0.2 * MM
 EPSILON_R = 4.4
 HATCH = PlaneHatch(0.2 * MM, 0.6 * MM)
 
-FULL_WIDTH = 760
-GRAY, BLUE, RED, AMBER = "#8a8f98", "#3b82f6", "#e5484d", "#d08700"
-STRONG, MUTED, FAINT = "var(--vp-c-text-1)", "var(--vp-c-text-2)", "var(--vp-c-divider)"
 #: How strongly copper without any charge or current shows.
 COPPER_ALPHA = 0.22
 
@@ -80,10 +68,6 @@ def middles(solve: PlanarSolve) -> Reals:
 # Drawing
 
 
-def rgb(color: str) -> Reals:
-    return np.array([int(color[i : i + 2], 16) for i in (1, 3, 5)], dtype=float)
-
-
 def cell_colors(copper: Reals, parts: Reals, below: str, above: str) -> Reals:
     """RGBA of cells in gray copper, tinted by `parts` from -1 (`below`) to 1 (`above`)."""
     tint = np.clip(np.abs(parts), 0.0, 1.0) * copper
@@ -93,57 +77,6 @@ def cell_colors(copper: Reals, parts: Reals, below: str, above: str) -> Reals:
     mixed = tint[..., None] * color + base[..., None] * rgb(GRAY)
     mixed = mixed / np.maximum(alpha, 1e-9)[..., None]
     return np.concatenate([mixed, 255.0 * alpha[..., None]], axis=-1)
-
-
-def png(rgba: Reals) -> str:
-    """A data URL with a pixel for each cell."""
-    height, width, _ = rgba.shape
-    rows = np.rint(rgba).astype(np.uint8)
-    raw = b"".join(b"\0" + row.tobytes() for row in rows)
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-    return "data:image/png;base64," + base64.b64encode(data).decode()
-
-
-def text(x: float, y: float, words: str, *, color: str = MUTED, anchor: str = "start", size: int = 14, bold: bool = False) -> str:
-    weight = ' font-weight="600"' if bold else ""
-    return f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" font-size="{size}"{weight} style="fill:{color}">{words}</text>'
-
-
-def line(x1: float, y1: float, x2: float, y2: float, *, color: str = FAINT, width: float = 1.0, dash: str = "") -> str:
-    dashes = f' stroke-dasharray="{dash}"' if dash else ""
-    return (
-        f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke-width="{width}"{dashes} style="stroke:{color}"/>'
-    )
-
-
-def path(points: Iterable[tuple[float, float]], color: str, width: float = 1.5) -> str:
-    steps = "L".join(f"{x:.1f} {y:.1f}" for x, y in points)
-    return f'<path d="M{steps}" fill="none" stroke-width="{width}" stroke-linejoin="round" style="stroke:{color}"/>'
-
-
-def arrow(x1: float, y1: float, x2: float, y2: float, *, dash: str = "") -> str:
-    """An arrow that is level or upright."""
-    length = math.hypot(x2 - x1, y2 - y1)
-    along, up = (x2 - x1) / length, (y2 - y1) / length
-    back_x, back_y = x2 - 8 * along, y2 - 8 * up
-    head = f"M{x2:.1f} {y2:.1f}L{back_x - 4 * up:.1f} {back_y - 4 * along:.1f}L{back_x + 4 * up:.1f} {back_y + 4 * along:.1f}Z"
-    return line(x1, y1, back_x, back_y, color=MUTED, width=1.5, dash=dash) + f'<path d="{head}" style="fill:{MUTED}"/>'
-
-
-def write(name: str, height: float, label: str, parts: Sequence[str]) -> None:
-    """Each figure is one block of HTML for Markdown, so it must not have an empty line."""
-    svg = (
-        f'<svg viewBox="0 0 {FULL_WIDTH} {height:.0f}" role="img" aria-label="{label}" '
-        'style="width:100%;max-width:860px;font-family:inherit">'
-    )
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    (OUTPUT / f"{name}.svg").write_text("\n".join([svg, *parts, "</svg>"]) + "\n", encoding="utf-8", newline="\n")
-    print(f"wrote {name}.svg")
 
 
 class View:
@@ -280,7 +213,7 @@ def draw_steps(hatched: PlanarSolve, solid: PlanarSolve, ohms: tuple[float, floa
         parts.append(text(x, y, f"{name} × {factor:.3f}", color=STRONG, bold=True))
         parts.append(text(x, y + 20, "with openings / solid", size=13))
     label = "The six steps: one period, its cells, the charge and the current, both again with a solid plane, and the scaled impedance"
-    write("steps", y + 28, label, parts)
+    write("hatched_planes", "steps", y + 28, label, parts)
 
 
 class Plot:
@@ -385,7 +318,7 @@ def draw_fft(solve: PlanarSolve) -> None:
     parts.append(text(x + 14, y + 8, "add up what each cell", size=13))
     parts.append(text(x + 14, y + 26, "does to each other one", size=13))
     label = "The charge across a trace becomes waves, each is multiplied by one number, and the waves turn back into the voltage"
-    write("fft", tops[2] + height + 26, label, parts)
+    write("hatched_planes", "fft", tops[2] + height + 26, label, parts)
 
 
 def main() -> None:

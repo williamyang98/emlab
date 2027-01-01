@@ -1,6 +1,6 @@
 # Power on a board
 
-How warm a trace gets when a current flows through it. That depends on everything in [the solver of current and heat](../design/board_power): the resistance of the copper, which grows with its temperature, how heat spreads in the board, and how it gets to the air. Checks with a formula are [with its design](../design/board_power#how-close-it-is).
+How warm a trace gets when a current flows through it. That depends on everything in [the solver of current and heat](../design/electrothermal_25d): the resistance of the copper, which grows with its temperature, how heat spreads in the board, and how it gets to the air. Checks with a formula are [with its design](../design/electrothermal_25d#how-close-it-is).
 
 IPC-2152 is the standard for how much current a trace on a circuit board can carry. Its charts are from measurements, and they are what most calculators of trace width use. Agreeing with them says that our results are right, not that a board complies with anything.
 
@@ -107,7 +107,7 @@ J. Adam, who wrote TRM, gives the rise of a trace on several boards. The limit i
 
 ## Direct or multigrid
 
-The equations of a board can be [solved in two ways](../design/board_power#the-current), which have to find the same. This only compares the two with each other. That
+The equations of a board can be [solved in two ways](../design/electrothermal_25d#solving-it), which have to find the same. This only compares the two with each other. That
 both are right is what the sections above are for.
 
 | 60 × 40 mm, 2 mm trace with 5 A | Hottest | Voltage | Largest difference, anywhere |

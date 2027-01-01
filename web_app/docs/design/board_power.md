@@ -139,7 +139,7 @@ Beside them is whether the numbers can be trusted. What the supplies give has to
 heat has to be what goes to the air (`PowerResults::balance`). The solver stops when it is close enough, so a little is missing, but more than that
 means that the result is wrong.
 
-**The Solver panel** beside the board chooses [how the equations are solved](#the-current). It is automatic, and says for the current and for the
+**The Solver panel** beside the board chooses [how the equations are solved](./electrothermal_25d#choosing-between-them). It is automatic, and says for the current and for the
 heat which method the next result will use and why, such as `120,994 unknowns, at least 100,000`. After Calculate, it says what was used.
 The size to switch at can be changed, or one method chosen for both. A result is only outdated if something would be solved in another way.
 
@@ -182,89 +182,17 @@ let resistor = results.layers[0].sheet.resistor(node, false); // to the next nod
 println!("{nodes} nodes, {resistors} resistors, {:.0} % in narrow copper", 100.0 * results.narrow_share(3.0));
 ```
 
-## The current
+## How it is solved
 
-**Each layer is a flat sheet.** Copper is about 35 µm thick, and hardly any of it is narrower than 100 µm, so the voltage is the
-same through its thickness. That leaves $\nabla \cdot (\sigma t\, \nabla V) = 0$ on each layer, and vias join the layers.
+[2.5D Current and Heat](./electrothermal_25d) has the equations, the networks and the two ways to solve them. From a board, its scene gets:
 
-**The cells know how wide the copper is.** The sheet is cut into cells of 0.1 mm, but copper rarely ends between two of them. So the
-conductance from a cell to the next is that of a whole cell, times how much of the line between them copper covers. This
-is measured exactly, from the shapes of the board. The resistance of a trace is then exact at any angle, even if it is narrower
-than a cell. Counting each cell as copper or not was up to 14 % off on the Olimex board.
+- **A net on each layer** as a sheet, for the nets that have a port or are behind a part with a resistance. For the heat, the copper of all nets and the dielectric.
+- **A hole** as a barrel. `DrillHole::drill_diameter_m` is taken to be the outside of it, and its copper is 20 µm thick unless `plating_m` says otherwise. Plated
+  holes of all nets carry heat, which is how stitching vias and a ground plane cool a part.
+- **A pin** as a contact with one voltage all over its pad.
+- **Still air**, by `to_air_w_m2k` at the top and the bottom.
 
-**A gap has to be wider than 1.42 cells**, which is the diagonal of one. A narrower gap within a net may be bridged.
-`Mesher25d::bridged_gaps` finds where, with the longest first. Next to where copper meets at a sharp angle there is always one that
-is a cell or two long, and only longer ones matter. Two nets never touch, as each has cells of its own.
-
-**A via touches a layer along its rim.** The current spreads out from there evenly, so the first cells around it follow the formula
-for a ring instead of a straight line. Without that, the result would depend on the size of the cells. Between two layers, the via is
-the resistance of its barrel. `DrillHole::drill_diameter_m` is taken to be the outside of the barrel, and its copper is 20 µm thick
-unless `plating_m` says otherwise.
-
-**A pin has one voltage all over its pad**, since solder and the lead of the part carry the current across it. All pins on one side
-of a port are one node too.
-
-**A voltage between two places** isn't a fixed value of a node. So the network is solved once for all currents that are given, and once for 1 A
-through each port with a voltage. A small dense system then finds how much of each there is.
-
-**The solver can be swapped.** A scene becomes one mesh, and a mesh has one set of equations. Only the last step, to solve
-them, is there twice:
-
-```text
-ContinuousScene25d ──► DiscreteScene25d ──┬─► Method::Direct ─────┬─► Solution25d
-                                          └─► Method::Multigrid ──┘
-```
-
-- **Choose it** with `SceneSolver25d::with_method`, or with `PowerConfig::method` for a board. Python has the same as `method`. It applies to the current
-  and to the heat.
-- **Without a choice it is automatic**, and each of the two networks goes by its own size: `Method::Multigrid` from
-  `MethodChoice::multigrid_from` unknowns on, and `Method::Direct` below. That is 100,000 unless you set it. At that
-  size both take about as long on one thread, such as in a browser, and multigrid takes half as long on 8.
-- **The result says what was used and why**, in `current_solved_by` and `heat_solved_by`. `DiscreteScene25d::unknowns` tells the sizes
-  beforehand. On the page, both are in the Solver panel.
-- **To compare them**, solve one mesh with each. `Solution25d::differences` then has the largest difference in voltage, current and
-  temperature in any place. It needs the same mesh, as other cells are another approximation.
-
-A scenario on the Tests page does that for three boards, and the solver's own tests do it for smaller ones, see [Direct or
-multigrid](../validation/power#direct-or-multigrid). Another way to solve them, such as on the GPU, would be one more `Method`.
-
-**Multigrid is for large boards.** A factorisation, which is the direct method, is exact, and
-then quick for other currents. But its factor grows faster than the board, and every round with warmer copper needs a new one. For
-a board of 100 × 80 mm with four layers, 1.4 million unknowns for the heat and 2.4 million for the current:
-
-| | Factorisation | Multigrid |
-| --- | ---: | ---: |
-| All rounds, on 8 threads | 24 s, as it only uses one | 8 s |
-| On one thread, as in the browser | 24 s | 19 s |
-| Largest memory | 5.5 GB | 1.8 GB |
-
-Multigrid corrects a guess in 30 to 40 steps, until it is within about $10^{-8}$. How many it takes hardly depends on the size of the board. In each
-step, smaller networks that stand for the large one find the part of the error that reaches all over the board. They come from
-the matrix alone, so vias and gaps need nothing special. Later rounds start from the last one, and keep the smaller networks. `engine/multigrid` says how it works.
-
-- **They are in single precision**, as they only say how to correct. How far off the result is comes from the matrix in double precision.
-- **All solves share the threads of the computer.** 8 threads are about 3 times as fast as one, as they wait for the memory.
-- **Not on the GPU so far.** It would make the steps faster, but the browser and CI need a CPU version anyway.
-
-## The heat
-
-Heat follows the same equation as current, with the temperature in place of the voltage. So the same solver finds it, with
-other sheets:
-
-- **Every layer covers the whole board**, with the copper of all nets and the dielectric right next to it.
-- **A dielectric that is thick has up to three layers of its own**, compared with the cells. Heat spreads sideways in all of it, but
-  has to go down first. They are thinnest next to the copper, where the heat of a narrow trace crowds. Without them, a trace
-  on a bare board was up to 36 % too cool. With them it is within 5 % of 40 even slices.
-- **Heat gets from layer to layer** through the dielectric, and through all plated holes. That is how stitching vias
-  and a ground plane cool a part.
-- **It leaves to the air** at the top and the bottom, by `to_air_w_m2k` for each square metre and degree. The edges of the board don't
-  count.
-- **It comes from** the current in the copper, vias and series parts, from loads with `heats_board`,
-  and from `sources`, such as a regulator.
-
-Warm copper resists more: 0.39 % for each degree. So the current and the temperature are solved in turn until no place
-changes by more than 0.05 K. If each round changes more than the one before, the board would heat up without end, which is
-`Problem::Runaway`.
+Warm copper resists more, so current and temperature are solved in turn. If that has no end, the board would heat up without limit, which is `Problem::Runaway`.
 
 ## What to be careful with
 
@@ -287,24 +215,14 @@ changes by more than 0.05 K. If each round changes more than the one before, the
 
 ## How close it is
 
+The solver is within 0.1 to 7 % of [formulas](./electrothermal_25d#how-close-it-is), for current and for heat. For boards:
+
 | Compared with | Largest difference |
 | --- | --- |
-| Formula of a straight trace, at any angle and width | 0.1 % |
-| Formula of the corner of a trace | 0.5 % |
-| Formula of a round contact, from a tenth of a cell to 4 cells in radius | 1.5 % |
 | Trace, via and trace, added up by hand | 1.4 % |
-| Ports: two supplies on one ground, and pins that share a current, by hand | 0.2 % |
-| `em_lab.electrostatic_2d`, for the current between two round spots on a plane | 0.01 % |
-| Formula of a cooling fin, for the heat along a board | 4 % |
-| Formula of a stripline, for the heat from a trace to the planes around it, with cells of 0.05 mm | 7 % |
-| Formula of a bare busbar that heats itself in still air | 0.1 % |
 | Olimex board, 3.3 V supply and ground: cells of 0.1 and 0.05 mm | 0.1 % |
 
-In all of them, the power that goes in, the power lost in the copper and the heat that leaves to the air are the same to 0.1 %.
-
-The electrostatic solver is code of its own, but current in a sheet follows the same equation as the field between two conductors. Both
-have square cells here, so this finds mistakes in the code rather than errors that all such cells have. Those show when the cells get smaller:
-from 0.1 to 0.025 mm the result changes by 0.02 %.
+The power that goes in, the power lost in the copper and the heat that leaves to the air are the same to 0.1 %.
 
 How warm a trace gets is within 24 % of the charts of IPC-2152, which are measured, and 15 % up to a rise of 30 K. It is within 9 % of a 3D solver, or
 18 % for [boards with four layers](../validation/power#boards-with-four-layers). See [Validation](../validation/power).

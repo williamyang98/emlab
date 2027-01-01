@@ -113,6 +113,7 @@ export default defineConfig({
           { text: "Lines in 2D and 3D", link: "/design/line_solvers" },
           { text: "Hatched Planes in 2D", link: "/design/planar_mom" },
           { text: "2.5D Trace Impedance", link: "/design/trace_impedance" },
+          { text: "2.5D Current and Heat", link: "/design/electrothermal_25d" },
           { text: "Power on a Board", link: "/design/board_power" },
           { text: "PCB & 3D Visualisation", link: "/design/pcb_visualisation" },
           { text: "Job Pool & Web Workers", link: "/design/web_workers" },

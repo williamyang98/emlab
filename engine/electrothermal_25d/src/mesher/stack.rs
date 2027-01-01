@@ -6,8 +6,8 @@
 //!
 //! Few are enough, as heat that got further down has also spread out further. What goes along each level and what is
 //! between them are chosen on their own, and both get thicker away from a sheet in even steps: a strip of 0.2 mm on 0.2 mm
-//! cells is within 10 % of what many thin slices give, and one of 0.5 mm within 5 %. `web_app/docs/design/board_power.md`
-//! has the numbers.
+//! cells is within 10 % of what many thin slices give, and one of 0.5 mm within 5 %. `web_app/docs/design/electrothermal_25d.md`
+//! has the reasons.
 
 use crate::{ContinuousScene25d, Layer, LayerId};
 
