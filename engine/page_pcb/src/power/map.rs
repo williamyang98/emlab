@@ -14,25 +14,29 @@ use visualiser_ui::ui::{self, ViewportPalette};
 
 use super::{
     End, PreviewedMesh, SolvedPower, Task, load_tone,
-    mesh_view::{NetLayer, Network, ShownMesh, flows},
+    mesh_view::{NetLayer, Network, ShownMesh, flows, link_pictures},
     milli,
     setup::Row,
 };
 use crate::{
     PcbImportPage, Tool, ToolTab,
     board_canvas::{BoardView, CanvasFrame, HoveredItem, ViaPaint},
-    draw::{BoardColors, draw_label_pill},
-    layer_maps::{CellMap, LayerMaps},
+    draw::{BoardColors, draw_label_pill, layer_color},
+    layer_maps::{CellLook, CellMap, LayerMaps},
     preview3d::BarrelPart,
 };
 use board_power::{HeatLayer, LayerMap, PowerResults, TemperatureMap, ViaResult, ViaStretch};
 use pcb_import::PcbBoard;
+use pcb_stackup::{PcbTheme, ui::active_pcb_theme};
 
 /// The current density goes from its peak down to this part of it.
 const LOWEST_SHARE: f32 = 0.01;
 
 /// The part of the copper with more current than the end of its scale: it has no limit at sharp corners.
 const ABOVE_SCALE: f64 = 0.002;
+
+/// The part of the cells that conduct heat far better than copper, as they are beside a via.
+const VIA_CELLS: f64 = 0.1;
 
 /// At the place where a selected supply or load returns to ground.
 const RETURN: &str = "Return";
@@ -224,13 +228,15 @@ fn scale_of(layers: &[CellMap<'_>], map: PowerMap) -> Scale {
             if largest < 1.0 { (false, 1e3, "mV") } else { (false, 1.0, "V") }
         }
     };
-    scale_of_values(values, is_log, factor, unit)
+    let above = if map == PowerMap::HeatMesh { VIA_CELLS } else { ABOVE_SCALE };
+    scale_of_values(values, above, is_log, factor, unit)
 }
 
-fn scale_of_values(mut values: Vec<f32>, is_log: bool, factor: f32, unit: &'static str) -> Scale {
+/// A scale that goes by factors ends where a share of `above` is more than that.
+fn scale_of_values(mut values: Vec<f32>, above: f64, is_log: bool, factor: f32, unit: &'static str) -> Scale {
     let [low, high] = if is_log {
         values.retain(|&v| v > 0.0);
-        let rank = ((1.0 - ABOVE_SCALE) * values.len() as f64) as usize;
+        let rank = ((1.0 - above) * values.len() as f64) as usize;
         let peak = match values.len() {
             0 => 1.0,
             n => *values.select_nth_unstable_by(rank.min(n - 1), f32::total_cmp).1,
@@ -252,20 +258,33 @@ pub(super) fn scale_color(position: f32) -> Color32 {
 pub(crate) struct Pictured {
     pub(crate) maps: LayerMaps,
     scale: Scale,
-    /// What the map is coloured with, from 0 to 1.
-    color: Box<dyn Fn(f32) -> Color32>,
     /// Of the current in the resistors of the mesh, if it is solved.
     resistor_scale: Option<Scale>,
 }
 
-/// The maps that were looked at so far, in the light and the dark theme.
+/// The maps that were looked at so far, in the light and the dark theme, and each choice of PCB colours.
 #[derive(Default)]
-pub(crate) struct Pictures(RefCell<HashMap<(PowerMap, bool), Rc<Pictured>>>);
+pub(crate) struct Pictures(RefCell<HashMap<(PowerMap, bool, PcbTheme), Rc<Pictured>>>);
 
 /// Of what flows in each resistor: current, or heat.
 fn resistor_scale(shown: &Shown<'_>) -> Scale {
     let values = shown.network_layers().iter().flat_map(flows).map(f32::abs).collect();
-    scale_of_values(values, true, 1e3, if shown.heat.is_some() { "mW" } else { "mA" })
+    scale_of_values(values, ABOVE_SCALE, true, 1e3, if shown.heat.is_some() { "mW" } else { "mA" })
+}
+
+/// Of the cells of a layer, from those that hardly conduct to the best ones. The resistors stand out on them.
+struct CellColors([Color32; 2]);
+
+impl CellColors {
+    fn at(&self, position: f32) -> Color32 {
+        self.0[0].lerp_to_gamma(self.0[1], position.clamp(0.0, 1.0))
+    }
+
+    /// Of those that are one node with others.
+    fn joined(ui: &egui::Ui) -> Color32 {
+        let vp = ViewportPalette::of_ui(ui);
+        vp.canvas().lerp_to_gamma(vp.probe(0), 0.7)
+    }
 }
 
 impl PcbImportPage {
@@ -318,19 +337,31 @@ impl PcbImportPage {
                 Some(heat) => temperature_scale(&layers, heat.ambient_c as f32),
                 None => scale_of(&layers, map),
             };
-            let vp = ViewportPalette::of_ui(ui);
-            let [none, all] = [0.12, 0.5].map(|share| vp.canvas().lerp_to_gamma(vp.text_muted, share));
-            let color: Box<dyn Fn(f32) -> Color32> = match map {
-                // The resistors stand out on it
-                PowerMap::Mesh | PowerMap::HeatMesh => Box::new(move |position| none.lerp_to_gamma(all, position.clamp(0.0, 1.0))),
-                _ => Box::new(scale_color),
-            };
-            let maps = LayerMaps::new(ui.ctx(), &layers, |value| color(scale.position(value)));
             let resistor_scale = shown.solved.filter(|_| map.is_mesh()).map(|_| resistor_scale(&shown));
-            Rc::new(Pictured { maps, scale, color, resistor_scale })
+            let maps = if map.is_mesh() {
+                let network = shown.network_layers();
+                let colors: Vec<CellColors> = layers.iter().map(|layer| self.cell_colors(ui, layer.row)).collect();
+                let flows = resistor_scale.as_ref();
+                let links = network.iter().map(|layer| link_pictures(layer, flows, ViewportPalette::of_ui(ui).text_muted));
+                let look = CellLook { joined: CellColors::joined(ui), links: links.collect() };
+                LayerMaps::new(ui.ctx(), &layers, Some(look), |index, cell, value| {
+                    if network[index].is_joined(cell) { CellColors::joined(ui) } else { colors[index].at(scale.position(value)) }
+                })
+            } else {
+                LayerMaps::new(ui.ctx(), &layers, None, |_, _, value| scale_color(scale.position(value)))
+            };
+            Rc::new(Pictured { maps, scale, resistor_scale })
         };
         let mut made = shown.pictures.0.borrow_mut();
-        Some(made.entry((map, ui.visuals().dark_mode)).or_insert_with(make).clone())
+        Some(made.entry((map, ui.visuals().dark_mode, active_pcb_theme(ui.ctx()))).or_insert_with(make).clone())
+    }
+
+    /// Of the cells on a row of the stackup.
+    fn cell_colors(&self, ui: &egui::Ui, row: usize) -> CellColors {
+        let layer = self.board.layers.iter().position(|layer| layer.stackup_row == row).unwrap_or(0);
+        let canvas = ViewportPalette::of_ui(ui).canvas();
+        let full = layer_color(active_pcb_theme(ui.ctx()), layer);
+        CellColors([0.14, 0.6].map(|share| canvas.lerp_to_gamma(full, share)))
     }
 
     /// Which map is on the board, from the right: beside each other, or in a list.
@@ -386,7 +417,7 @@ impl PcbImportPage {
             _ => self.canvas.layers_from_front(),
         };
         let made = source.pictures.0.borrow();
-        let scale = made.iter().find(|((map, _), _)| *map == self.power_map())?.1.scale;
+        let scale = made.iter().find(|((map, ..), _)| *map == self.power_map())?.1.scale;
         let layers = layers_of(&source, self.power_map());
         shown.into_iter().map(|i| &self.board.layers[i]).find_map(|board_layer| {
             let of_row = layers.iter().filter(|layer| layer.row == board_layer.stackup_row);
@@ -431,21 +462,30 @@ impl PcbImportPage {
         let resistors = pictured.as_ref().and_then(|pictured| pictured.resistor_scale);
         let map = self.power_map();
         let is_mesh = pictured.is_some() && map.is_mesh();
-        let mesh = if is_mesh { self.draw_mesh(painter, colors, view, resistors.as_ref()) } else { ShownMesh::default() };
+        let mesh = if is_mesh { self.draw_mesh(frame, colors, resistors.as_ref()) } else { ShownMesh::default() };
         self.draw_power_marks(painter, colors, view);
+        self.power.shows_resistors = mesh.is_close;
         if let Some(pictured) = pictured {
-            // Once the resistors are there, the colours are about them
-            let (title, scale) = match resistors.filter(|_| !mesh.is_empty()) {
-                Some(scale) => ("Resistors", scale),
-                None => (map.title(), pictured.scale),
-            };
-            let is_of_resistors = resistors.is_some() && !mesh.is_empty();
-            let color = |at: f32| if is_of_resistors { scale_color(at) } else { (pictured.color)(at) };
-            draw_color_bar(ui, painter, frame.response.rect, view.is_3d, title, &scale, color);
+            let area = frame.response.rect;
+            let mut top = area.top() + 10.0 + if view.is_3d { AXES_PX } else { 0.0 };
+            let front = self.front_mesh_row(view).filter(|_| is_mesh).map(|row| self.cell_colors(ui, row));
+            // Once the resistors are there, the colours of the scale are about them
+            match (resistors.filter(|_| mesh.has_resistors), &front) {
+                (Some(scale), _) => top = draw_color_bar(ui, painter, area, top, "Resistors", &scale, scale_color),
+                (None, None) => _ = draw_color_bar(ui, painter, area, top, map.title(), &pictured.scale, scale_color),
+                (None, Some(cells)) if map == PowerMap::HeatMesh => {
+                    top = draw_color_bar(ui, painter, area, top, map.title(), &pictured.scale, |at| cells.at(at));
+                }
+                _ => {}
+            }
+            if let Some(cells) = front {
+                let joined = (CellColors::joined(ui), "One node");
+                let kinds = [(cells.at(1.0), "Copper"), (cells.at(0.25), "Partly copper"), joined];
+                draw_legend(ui, painter, area, top, if map == PowerMap::Mesh { &kinds } else { &kinds[2..] });
+            }
         }
 
-        let pointer = frame.response.hover_pos().filter(|_| !frame.is_on_axes);
-        let part = pointer.and_then(|at| mesh.at(at));
+        let part = mesh.pointed_at;
         if is_clicked {
             match part {
                 Some(part) => self.power.select_part(part),
@@ -462,7 +502,7 @@ impl PcbImportPage {
     }
 
     /// Where something is put on the board, how large its ring is, and what it says.
-    fn marked_ends(&self) -> Vec<(&End, f32, String)> {
+    pub(super) fn marked_ends(&self) -> Vec<(&End, f32, String)> {
         let power = &self.power;
         if power.task == Task::Path {
             let ends = power.ends.iter().zip(["In", "Out"]);
@@ -547,21 +587,23 @@ impl PcbImportPage {
     }
 }
 
-/// What the colours of a map stand for, in the upper right corner. In 3D it is below the axes.
+/// Of what explains the colours, in the upper right corner.
+const PLATE_WIDTH: f32 = 116.0;
+
+/// What the colours of a map stand for, below `top`. Returns where there is room again.
 fn draw_color_bar(
     ui: &egui::Ui,
     painter: &Painter,
     area: Rect,
-    is_3d: bool,
+    top: f32,
     title: &str,
     scale: &Scale,
     color: impl Fn(f32) -> Color32,
-) {
+) -> f32 {
     const BAR: Vec2 = vec2(14.0, 120.0);
-    const PLATE: Vec2 = vec2(116.0, 160.0);
+    const PLATE: Vec2 = vec2(PLATE_WIDTH, 160.0);
     const STEPS: usize = 32;
     let vp = ViewportPalette::of_ui(ui);
-    let top = area.top() + 10.0 + if is_3d { AXES_PX } else { 0.0 };
     let plate = Rect::from_min_size(pos2(area.right() - PLATE.x - 10.0, top), PLATE);
     painter.rect_filled(plate, 6.0, vp.plate);
     painter.rect_stroke(plate, 6.0, Stroke::new(1.0, vp.plate_border), StrokeKind::Inside);
@@ -587,6 +629,24 @@ fn draw_color_bar(
         };
         let at = pos2(bar.right() + 8.0, bar.bottom() - position * BAR.y);
         painter.text(at, Align2::LEFT_CENTER, text, font.clone(), vp.text);
+    }
+    plate.bottom() + 6.0
+}
+
+/// What the colours of the cells stand for, below `top` at the right.
+fn draw_legend(ui: &egui::Ui, painter: &Painter, area: Rect, top: f32, kinds: &[(Color32, &str)]) {
+    const LINE: f32 = 18.0;
+    let vp = ViewportPalette::of_ui(ui);
+    let size = vec2(PLATE_WIDTH, 10.0 + LINE * kinds.len() as f32);
+    let plate = Rect::from_min_size(pos2(area.right() - size.x - 10.0, top), size);
+    painter.rect_filled(plate, 6.0, vp.plate);
+    painter.rect_stroke(plate, 6.0, Stroke::new(1.0, vp.plate_border), StrokeKind::Inside);
+    for (index, (color, name)) in kinds.iter().enumerate() {
+        let middle = plate.min + vec2(15.0, 5.0 + (index as f32 + 0.5) * LINE);
+        let cell = Rect::from_center_size(middle, vec2(11.0, 11.0));
+        painter.rect_filled(cell, 0.0, *color);
+        painter.rect_stroke(cell, 0.0, Stroke::new(1.0, vp.colorbar_frame), StrokeKind::Outside);
+        painter.text(middle + vec2(12.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(11.0), vp.text);
     }
 }
 

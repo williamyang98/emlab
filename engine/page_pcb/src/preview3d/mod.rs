@@ -13,7 +13,7 @@ use self::gpu::{Board3dCallback, FrameKey, Globals};
 pub use self::gpu::install;
 use crate::highlight::Highlight;
 pub use self::mesh::{
-    BarrelPart, BoardMesh3d, CachedPolygon, CopperMap, CopperMaps, Mesh3dOptions, Volume, build_board_mesh_3d,
+    BarrelPart, BoardMesh3d, CachedPolygon, CopperMap, CopperMaps, JOINED_ALPHA, Mesh3dOptions, Volume, build_board_mesh_3d,
 };
 
 /// Projection and interaction state returned by [`BoardPreview3d::ui`] for 3D ray picking and
@@ -25,6 +25,8 @@ pub struct Preview3dFrame {
     inv_view_proj: Option<Matrix4<f32>>,
     /// Board-space origin of the centred mesh `[cx, cy, cz_scaled]` in metres.
     pub center: [f64; 3],
+    /// Where it is seen from, in board space without the exaggeration.
+    pub eye: [f64; 3],
     /// Vertical exaggeration applied to Z coordinates in the mesh.
     pub z_scale: f64,
     /// Approximate world-space metres per pixel at the board centre (for pick tolerances).
@@ -238,6 +240,13 @@ impl BoardPreview3d {
             [scale[0], scale[1], x, y].map(|value| value as f32)
         });
 
+        let maps_shown = self.last_maps.as_ref().map_or(0, |maps| maps.maps.len());
+        let has_links = self.last_maps.as_ref().is_some_and(|maps| !maps.links.is_empty());
+        let map_cells = self.last_maps.as_ref().filter(|maps| maps.is_cells).and_then(|maps| maps.maps.first()).map_or([0.0; 4], |map| {
+            let [nx, ny] = map.image.size.map(|size| size as f32);
+            [nx, ny, maps_shown as f32, if ui.visuals().dark_mode { 0.9 } else { 0.1 }]
+        });
+
         let callback = egui_wgpu::Callback::new_paint_callback(
             rect,
             Board3dCallback {
@@ -247,8 +256,9 @@ impl BoardPreview3d {
                     globals: Globals {
                         view_proj,
                         light_dir,
-                        depth_params: [near, far, 0.0, 0.0],
+                        depth_params: [near, far, if has_links { 1.0 } else { 0.0 }, 0.0],
                         map_place,
+                        map_cells,
                     },
                     size: [px_w, px_h],
                     bg,
@@ -293,8 +303,11 @@ impl BoardPreview3d {
         let meters_per_pixel =
             (2.0 * f64::from(dist) * half_fov_rad.tan()) / f64::from(rect.height().max(1.0));
 
+        let (eye, ..) = self.camera.basis(radius);
+        let [x, y, z] = [0, 1, 2].map(|k| f64::from(eye[k]) + center[k]);
         Preview3dFrame {
             response: resp,
+            eye: [x, y, z / self.z_scale],
             rect,
             view_proj: vp_mat,
             inv_view_proj: vp_mat.invert(),

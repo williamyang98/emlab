@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, ColorImage, Mesh, Painter, Pos2, Shape, TextureHandle, TextureOptions, pos2};
+use egui::{Color32, ColorImage, Mesh, Painter, Pos2, Shape, TextureFilter, TextureHandle, TextureOptions, pos2};
 
-use crate::preview3d::{CopperMap, CopperMaps};
+use crate::preview3d::{CopperMap, CopperMaps, JOINED_ALPHA};
 
 /// Values at the middle of square cells, row by row from the lowest y. NaN where there are none.
 pub(super) struct CellMap<'a> {
@@ -35,6 +35,17 @@ impl CellMap<'_> {
     }
 }
 
+/// How to show maps that are about the cells themselves.
+pub(super) struct CellLook {
+    /// The colour of those that are one with their neighbours.
+    pub(super) joined: Color32,
+    /// See [`CopperMaps::links`]. Only for 3D.
+    pub(super) links: Vec<[ColorImage; 2]>,
+}
+
+/// How many pictures every graphics card can have in one texture.
+const MAX_PICTURES: usize = 256;
+
 /// A picture for each of several maps, which all have the same cells.
 pub(super) struct LayerMaps {
     /// The row of each picture in the stackup.
@@ -43,33 +54,54 @@ pub(super) struct LayerMaps {
     corners_m: [[f64; 2]; 2],
     /// Whether they cover the board between the copper too. Then a layer hides all behind it.
     pub(super) is_everywhere: bool,
+    /// Whether they are about the cells themselves, which then have sharp edges and take the place of the copper.
+    pub(super) is_cells: bool,
     pub(super) on_copper: Arc<CopperMaps>,
 }
 
 impl LayerMaps {
-    pub(super) fn new(ctx: &egui::Context, maps: &[CellMap<'_>], color: impl Fn(f32) -> Color32) -> Self {
+    /// `color` gets the index of a map, that of a cell in it, and its value.
+    pub(super) fn new(
+        ctx: &egui::Context,
+        maps: &[CellMap<'_>],
+        cells: Option<CellLook>,
+        color: impl Fn(usize, usize, f32) -> Color32,
+    ) -> Self {
+        let is_cells = cells.is_some();
         let Some(first) = maps.first() else {
-            let on_copper = Arc::new(CopperMaps { corners_m: [[0.0; 2]; 2], maps: Vec::new() });
-            return Self { pictures: Vec::new(), corners_m: [[0.0; 2]; 2], is_everywhere: false, on_copper };
+            let on_copper = Arc::new(CopperMaps { corners_m: [[0.0; 2]; 2], maps: Vec::new(), is_cells, links: Vec::new() });
+            return Self { pictures: Vec::new(), corners_m: [[0.0; 2]; 2], is_everywhere: false, is_cells, on_copper };
         };
         debug_assert!(maps.iter().all(|map| (map.nx, map.values.len()) == (first.nx, first.values.len())));
         // Several cells for a pixel if the graphics card can't have more
         let step = first.nx.max(first.values.len() / first.nx).div_ceil(ctx.input(|i| i.max_texture_side));
-        let images: Vec<ColorImage> = maps.iter().map(|map| picture(map, step, &color)).collect();
+        let pictured = |(index, map)| picture(map, step, &|cell, value| color(index, cell, value));
+        let images: Vec<ColorImage> = maps.iter().enumerate().map(pictured).collect();
         let size = images[0].size;
         let low = first.origin_m.map(|x| x - 0.5 * first.cell_m);
         let corners_m = [low, [0, 1].map(|k| low[k] + (size[k] * step) as f64 * first.cell_m)];
         let load = |(map, image): (&CellMap<'_>, &ColorImage)| {
-            (map.row, ctx.load_texture("board map", image.clone(), TextureOptions::LINEAR))
+            let magnification = if is_cells { TextureFilter::Nearest } else { TextureFilter::Linear };
+            let options = TextureOptions { magnification, ..TextureOptions::LINEAR };
+            (map.row, ctx.load_texture("board map", image.clone(), options))
         };
         let pictures = maps.iter().zip(&images).map(load).collect();
+        let joined = cells.as_ref().map(|cells| cells.joined);
         let on_copper = maps.iter().zip(images).map(|(map, mut image)| {
-            // The cells end before the edge of the copper does
-            (0..2).for_each(|_| widen(&mut image));
+            if let Some(joined) = joined {
+                let marked = image.pixels.iter_mut().filter(|pixel| **pixel == joined);
+                marked.for_each(|pixel| *pixel = pixel.gamma_multiply_u8(JOINED_ALPHA));
+            } else {
+                // The cells end before the edge of the copper does
+                (0..2).for_each(|_| widen(&mut image));
+            }
             CopperMap { row: map.row, net: map.net.map(str::to_owned), image }
         });
-        let on_copper = Arc::new(CopperMaps { corners_m, maps: on_copper.collect() });
-        Self { pictures, corners_m, is_everywhere: first.net.is_none(), on_copper }
+        let on_copper = on_copper.collect();
+        let fits = step == 1 && 3 * maps.len() <= MAX_PICTURES;
+        let links = cells.filter(|_| fits).map_or_else(Vec::new, |cells| cells.links);
+        let on_copper = Arc::new(CopperMaps { corners_m, maps: on_copper, is_cells, links });
+        Self { pictures, corners_m, is_everywhere: first.net.is_none(), is_cells, on_copper }
     }
 
     /// The pictures on a row of the stackup.
@@ -90,15 +122,17 @@ impl LayerMaps {
 }
 
 /// `step` cells are one pixel, with the largest value in them.
-fn picture(map: &CellMap<'_>, step: usize, color: &impl Fn(f32) -> Color32) -> ColorImage {
+fn picture(map: &CellMap<'_>, step: usize, color: &impl Fn(usize, f32) -> Color32) -> ColorImage {
     let ny = map.values.len() / map.nx;
     let size = [map.nx.div_ceil(step), ny.div_ceil(step)];
-    let mut most = vec![f32::NEG_INFINITY; size[0] * size[1]];
+    let mut most = vec![(0, f32::NEG_INFINITY); size[0] * size[1]];
     for (index, &value) in map.values.iter().enumerate().filter(|(_, value)| value.is_finite()) {
         let pixel = &mut most[index / map.nx / step * size[0] + index % map.nx / step];
-        *pixel = pixel.max(value);
+        if value > pixel.1 {
+            *pixel = (index, value);
+        }
     }
-    let color = |&value: &f32| if value == f32::NEG_INFINITY { Color32::TRANSPARENT } else { color(value) };
+    let color = |&(cell, value): &(usize, f32)| if value == f32::NEG_INFINITY { Color32::TRANSPARENT } else { color(cell, value) };
     let mut image = ColorImage::new(size, most.iter().map(color).collect());
     for index in map.unknown.iter().map(|&index| index as usize) {
         let pixel = &mut image.pixels[index / map.nx / step * size[0] + index % map.nx / step];

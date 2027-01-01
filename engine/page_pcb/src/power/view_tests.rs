@@ -378,6 +378,33 @@ fn gpu_power_shows_the_mesh_before_the_result() {
     }
     assert!(h.state().power.solved.is_none());
     assert!(h.query_by_label_contains("In narrow copper").is_none(), "nobody knows that yet");
+    for view_mode in [ViewMode::View2d, ViewMode::View3d] {
+        h.state_mut().canvas.view_mode = view_mode;
+        h.state_mut().canvas.needs_fit = true;
+        h.state_mut().canvas.preview3d.set_iso();
+        h.run_steps(3);
+        assert!(!h.state().power.shows_resistors, "the whole board is in view");
+        h.get_by_label("Zoom to cells").click();
+        h.run_steps(4);
+        assert!(h.state().power.shows_resistors, "{view_mode:?}");
+        assert!(h.query_by_label("Zoom to cells").is_none());
+    }
+    // In 3D a part can be picked too, until it is too far away to see it
+    let middle = h.get_by_label("Board in 3D").rect().center();
+    for (is_far, is_picked) in [(false, true), (true, false)] {
+        if is_far {
+            h.state_mut().power.clear_selection();
+            h.state_mut().canvas.preview3d.camera.distance_factor *= 10.0;
+            h.run_steps(2);
+        }
+        h.hover_at(middle);
+        h.run_steps(2);
+        h.drag_at(middle);
+        h.drop_at(middle);
+        h.run_steps(3);
+        assert_eq!(h.state().power.selected_part.is_some(), is_picked, "far away: {is_far}");
+    }
+    h.state_mut().canvas.view_mode = ViewMode::View2d;
     h.get_by_label_contains("of GND on").click();
     h.run_steps(4);
     h.state_mut().canvas.view_scale *= 4.0;

@@ -139,14 +139,21 @@ means that the result is wrong.
 
 The copper is solved as a network of resistors, and the result has it: `SheetMap::resistors` for the layers and
 `ViaResult::stretches` for the vias. `mesh(&board, &config)` makes the same
-network without solving it. The Mesh tab has it as soon as a pad is chosen, and shows how much of each cell is copper. From about 10 pixels for each cell, it
-also shows the resistors, in the colour of their current once it is solved. The large dots are nodes that are joined into one by a pad or a via.
+network without solving it. The Mesh tab has it as soon as a pad is chosen, and shows the cells in place of the copper, in 2D and 3D. Copper that isn't part
+of the network is left out. Each cell has the colour of its layer, and is darker the less of it is copper (paler in the light theme):
+
+- From about 3 pixels for each cell there are lines between them. Where nothing flows from one to the next, such as at the edge of the copper, the line stands out.
+- Cells that a pad or a via joins into one node have a colour of their own, without lines between them.
+- From about 10 pixels the nodes and resistors show too, in the colour of their current once it is solved. **Zoom to cells** goes there. In 3D they fade
+  in from about 3 to 7 pixels, so at a steep angle the far side of a layer shows only its cells.
+
+Only the uppermost cell is drawn where several are behind each other. Hide a layer to see the one below.
 
 A click on a resistor shows its resistance, current, voltage and power, and how much copper it stands for. A click on a node shows
 its voltage and what flows to each side, which adds up to nothing unless it is joined to others.
 
 **Thermal** shows the network for the heat instead (`PowerMesh::heat`). It has larger cells, and covers the whole board where that has a
-dielectric, not only the copper. Far away, the map is how well each cell conducts to the next one. Close up, it is the heat in each resistor. A node also
+dielectric, not only the copper. The colour of a cell is how well it conducts to the next one, and that of a resistor is the heat in it. A node also
 has one that leads through the board to the layer below. The page finds the heat from the temperatures on both sides and the resistance between them, so it
 should add up to nothing at a node that is neither heated nor cooled.
 

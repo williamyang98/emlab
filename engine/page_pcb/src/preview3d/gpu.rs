@@ -23,6 +23,7 @@ pub(crate) struct Globals {
     pub depth_params: [f32; 4],
     /// See `board3d.wgsl`.
     pub map_place: [f32; 4],
+    pub map_cells: [f32; 4],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -228,13 +229,15 @@ fn bind(
     globals: &wgpu::Buffer,
     maps: Option<&CopperMaps>,
 ) -> wgpu::BindGroup {
+    let links = maps.map_or(&[][..], |maps| &maps.links);
     let maps = maps.map_or(&[][..], |maps| &maps.maps);
     let [width, height] = maps.first().map_or([1, 1], |map| map.image.size.map(|size| size as u32));
-    let pixels: Vec<egui::Color32> = match maps {
+    let images: Vec<&egui::ColorImage> = maps.iter().map(|map| &map.image).chain(links.iter().flatten()).collect();
+    let pixels: Vec<egui::Color32> = match images[..] {
         [] => vec![egui::Color32::TRANSPARENT],
-        maps => maps.iter().flat_map(|map| &map.image.pixels).copied().collect(),
+        _ => images.iter().flat_map(|image| &image.pixels).copied().collect(),
     };
-    let size = wgpu::Extent3d { width, height, depth_or_array_layers: maps.len().max(1) as u32 };
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: images.len().max(1) as u32 };
     let descriptor = wgpu::TextureDescriptor {
         label: Some("page_pcb board3d maps"),
         size,

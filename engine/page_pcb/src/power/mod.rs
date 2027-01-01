@@ -6,6 +6,7 @@
 
 mod map;
 mod mesh_view;
+mod sight;
 mod outcome;
 mod results;
 mod setup;
@@ -205,6 +206,8 @@ pub(super) struct PowerTab {
     mesh: MeshOfChoice,
     /// The network that the Mesh tab shows.
     network: Network,
+    /// The view is close enough for them.
+    shows_resistors: bool,
     /// Below the board.
     tab: ResultTab,
     /// On the Results tab.
@@ -234,6 +237,7 @@ impl Default for PowerTab {
             solved: None,
             mesh: MeshOfChoice::default(),
             network: Network::Current,
+            shows_resistors: false,
             tab: ResultTab::Loads,
             results_tab: ResultTab::Loads,
             error: None,

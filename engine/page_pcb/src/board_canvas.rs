@@ -88,12 +88,26 @@ impl BoardView {
         points.iter().map(|p| self.project([p[0], p[1], z])).collect()
     }
 
-    fn seen_from_above(&self, p: [f64; 2]) -> Pos2 {
+    pub(super) fn seen_from_above(&self, p: [f64; 2]) -> Pos2 {
         let ViewKind::Flat { middle, center, x_sign } = self.kind else { return Pos2::ZERO };
         Pos2::new(
             middle.x + ((p[0] - center[0]) * x_sign * self.pixels_per_m) as f32,
             middle.y - ((p[1] - center[1]) * self.pixels_per_m) as f32,
         )
+    }
+
+    /// Where the line of sight through a point of the 3D view is at height `z`.
+    pub(super) fn at_height(&self, at: Pos2, z: f64) -> Option<[f64; 2]> {
+        let ViewKind::Space(frame) = &self.kind else { return None };
+        let (from, way) = frame.unproject_ray(at)?;
+        let along = (z * frame.z_scale - frame.center[2] - from[2]) / way[2];
+        (along > 0.0).then(|| [0, 1].map(|k| from[k] + along * way[k] + frame.center[k]))
+    }
+
+    /// Where the 3D view is seen from (metres, like in [`Self::project`]).
+    pub(super) fn eye(&self) -> Option<[f64; 3]> {
+        let ViewKind::Space(frame) = &self.kind else { return None };
+        Some(frame.eye)
     }
 
     /// The place on the board at a point of the 2D view.
@@ -111,6 +125,8 @@ pub(super) struct CanvasFrame {
     pub(super) view: BoardView,
     /// The pointer is on the axes in the corner of the 3D view, not on the board.
     pub(super) is_on_axes: bool,
+    /// Where to paint what goes over the board, but below the labels.
+    pub(super) below_labels: egui::layers::ShapeIdx,
 }
 
 pub(super) struct BoardCanvas {
@@ -237,9 +253,11 @@ impl BoardCanvas {
         let over = frame.response.hover_pos().filter(|_| !frame.triad_hovered);
         (self.hovered_item, self.cursor_board_m) =
             over.map_or((None, None), |at| self.hit_test_3d(board, &frame, at));
+        let painter = ui.painter_at(frame.rect);
         CanvasFrame {
             response: frame.response.clone(),
-            painter: ui.painter_at(frame.rect),
+            below_labels: painter.add(egui::Shape::Noop),
+            painter,
             is_on_axes: frame.triad_hovered,
             view: BoardView { pixels_per_m: 1.0 / frame.meters_per_pixel, is_3d: true, kind: ViewKind::Space(Box::new(frame)) },
         }
@@ -282,10 +300,12 @@ impl BoardCanvas {
         let fades_others = highlight.is_some() || has_map;
         let pcb_theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
 
+        // The cells of a mesh take the place of the copper
+        let is_mesh = on_board.maps.is_some_and(|maps| maps.is_cells);
         // What is highlighted goes over all layers
         let on_top = layer_order.iter().map(|&idx| (true, idx)).filter(|_| fades_others);
         let passes = layer_order.iter().map(|&idx| (false, idx)).chain(on_top);
-        for (is_on_top, idx) in passes {
+        for (is_on_top, idx) in passes.filter(|_| !is_mesh) {
             let base = layer_color(pcb_theme, idx);
             for (f_idx, feat) in board.layers[idx].features.iter().enumerate() {
                 let is_highlighted = !has_map && highlight.has_feature(feat);
@@ -364,6 +384,13 @@ impl BoardCanvas {
             } else {
                 colors.text_muted
             };
+            if is_mesh {
+                // The cells in it are part of the mesh
+                let stroke = Stroke::new(if ring.is_some() { 2.0 } else { 1.0 }, ring_col);
+                let round_ends = if d.slot_half_m.is_some() { 2 } else { 1 };
+                ends[..round_ends].iter().for_each(|&end| _ = painter.circle_stroke(end, r_px, stroke));
+                continue;
+            }
             let ring_px = if ring.is_some() { 3.0 } else { 1.4 };
             for (radius, color) in [(r_px + ring_px, ring_col), ((r_px * 0.65).max(1.0), colors.canvas)] {
                 painter.circle_filled(ends[0], radius, color);
@@ -384,8 +411,9 @@ impl BoardCanvas {
         }
 
         // 5. Auto-scaling metric scale bar in bottom-left corner
+        let below_labels = painter.add(egui::Shape::Noop);
         draw_scale_bar(&painter, rect, self.view_scale, colors.text);
-        CanvasFrame { response: resp, painter, view, is_on_axes: false }
+        CanvasFrame { response: resp, painter, view, is_on_axes: false, below_labels }
     }
 
     fn move_2d(&mut self, ui: &egui::Ui, rect: Rect, resp: &Response, board: &PcbBoard, drag_moves: bool) {
@@ -432,7 +460,7 @@ impl BoardCanvas {
         for &layer in shown {
             maps.draw(painter, board.layers[layer].stackup_row, to_screen);
         }
-        if !maps.is_everywhere {
+        if !maps.is_everywhere || maps.is_cells {
             return;
         }
         // Where on the board it is

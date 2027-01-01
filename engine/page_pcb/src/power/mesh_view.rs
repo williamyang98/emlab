@@ -6,19 +6,28 @@
 use std::collections::HashSet;
 
 use board_power::{Grid, HeatLayer, JoinedBy, LayerMap, PowerResults, Resistor, Side};
-use egui::{Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
+use egui::{Color32, ColorImage, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 use visualiser_ui::ui::{self, Tone};
 
 use super::{
     SolvedPower,
-    map::{AXES_PX, Scale, Shown, scale_color, temperature_at},
+    map::{Scale, Shown, scale_color, temperature_at},
     mesh_key, milli, view_around,
+    sight::{Barrel, Crossing, first_cell},
 };
-use crate::{BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage, board_canvas::BoardView, draw::BoardColors};
+use crate::{
+    BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage,
+    board_canvas::{BoardView, CanvasFrame},
+    draw::BoardColors,
+};
 
-/// How large a cell has to be on the screen to show its resistors (pixels).
+/// How large a cell has to be on the screen for lines around it (pixels).
+const LINES_FROM_PX: f64 = 3.0;
+/// To show its resistors.
 const SHOWN_FROM_PX: f64 = 10.0;
-/// And to draw them as in a circuit diagram.
+/// The same in 3D, where those closer to the eye are larger.
+const SHOWN_FROM_PX_3D: f64 = 6.0;
+/// And to draw them as in a circuit diagram, which is only for 2D.
 const ZIGZAG_FROM_PX: f64 = 34.0;
 
 /// Copper with fewer cells across is narrow.
@@ -26,6 +35,12 @@ const NARROW_CELLS: f64 = 3.0;
 
 /// The cells are looked through in blocks of this many, to skip those that aren't on the screen.
 const BLOCK: usize = 16;
+
+/// Where no layer has a cell.
+const HIDDEN: u32 = u32::MAX;
+
+/// How much of the board a view of the cells has, in cells to each side.
+const CLOSE_UP_CELLS: f64 = 6.0;
 
 /// The two that the power is solved in, one after the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +92,7 @@ impl<'a> NetLayer<'a> {
     }
 
     /// Whether the node is one with others, as they are in a pad or a via.
-    fn is_joined(&self, node: usize) -> bool {
+    pub(super) fn is_joined(&self, node: usize) -> bool {
         match self {
             Self::Current(layer) => layer.sheet.joined_by(node).is_some(),
             Self::Heat { layer, .. } => layer.sheet.joined_by(node).is_some(),
@@ -169,35 +184,140 @@ impl MeshPart {
     }
 }
 
-/// The parts on the screen, to pick one from.
+/// What [`PcbImportPage::draw_mesh`] did.
 #[derive(Default)]
 pub(super) struct ShownMesh {
-    parts: Vec<(MeshPart, [Pos2; 2])>,
-    cell_px: f32,
+    /// The node or resistor under the pointer.
+    pub(super) pointed_at: Option<MeshPart>,
+    /// Some of the resistors can be seen, if there are any.
+    pub(super) has_resistors: bool,
+    /// Those in the middle too.
+    pub(super) is_close: bool,
 }
 
-impl ShownMesh {
-    pub(super) fn is_empty(&self) -> bool {
-        self.parts.is_empty()
-    }
+/// Of `parts`, where each has both of its ends, the one that is the closest to `pointer`. In a cell that is `cell` wide it
+/// is the node, unless a resistor is close.
+fn closest_part(parts: &[(MeshPart, [Pos2; 2])], cell: f32, pointer: Pos2) -> Option<MeshPart> {
+    let distance = |&(part, [a, b]): &(MeshPart, [Pos2; 2])| match part {
+        MeshPart::Cell { .. } => {
+            let distance = a.distance(pointer);
+            // Before the resistors that begin there
+            if distance < 0.2 * cell { distance - cell } else { f32::INFINITY }
+        }
+        MeshPart::Resistor { .. } => {
+            let along = b - a;
+            let t = ((pointer - a).dot(along) / along.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            (a + t * along).distance(pointer)
+        }
+    };
+    let near = parts.iter().map(|part| (distance(part), part.0));
+    let closest = near.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|(d, _)| *d < 0.25 * cell);
+    // Anywhere else in a cell it is its node, as in a pad there are no resistors
+    let is_over = |at: Pos2| (at - pointer).abs().max_elem() <= 0.5 * cell;
+    let own = || parts.iter().find(|(part, [at, _])| matches!(part, MeshPart::Cell { .. }) && is_over(*at));
+    closest.map(|(_, part)| part).or_else(|| own().map(|(part, _)| *part))
+}
 
-    /// The closest one, if it isn't further away than its cell is wide. A cell is only its middle.
-    pub(super) fn at(&self, pointer: Pos2) -> Option<MeshPart> {
-        let distance = |&(part, [a, b]): &(MeshPart, [Pos2; 2])| match part {
-            MeshPart::Cell { .. } => {
-                let distance = a.distance(pointer);
-                // Before the resistors that begin there
-                if distance < 0.2 * self.cell_px { distance - self.cell_px } else { f32::INFINITY }
-            }
-            MeshPart::Resistor { .. } => {
-                let along = b - a;
-                let t = ((pointer - a).dot(along) / along.length_sq().max(1e-6)).clamp(0.0, 1.0);
-                (a + t * along).distance(pointer)
-            }
+/// The colour of the resistors from each node to the next one in x and in y, for [`crate::preview3d::CopperMaps::links`].
+/// They are `plain` without a scale for what flows in them.
+pub(super) fn link_pictures(layer: &NetLayer<'_>, scale: Option<&Scale>, plain: Color32) -> [ColorImage; 2] {
+    let grid = layer.grid();
+    [false, true].map(|is_y| {
+        let pixel = |node: usize| {
+            let Some(link) = layer.link(node, Way::along(is_y)) else { return Color32::TRANSPARENT };
+            let [r, g, b, _] = flow_color(scale, link.flow).unwrap_or(plain).to_opaque().to_array();
+            // Alpha isn't how opaque it is here
+            Color32::from_rgba_premultiplied(r, g, b, (255.0 * layer.weight(node, is_y)).max(1.0) as u8)
         };
-        let near = self.parts.iter().map(|part| (distance(part), part.0));
-        near.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|(d, _)| *d < 0.5 * self.cell_px).map(|(_, part)| part)
+        ColorImage::new([grid.nx, grid.ny], (0..grid.nodes()).map(pixel).collect())
+    })
+}
+
+fn flow_color(scale: Option<&Scale>, flow: Option<f64>) -> Option<Color32> {
+    scale.zip(flow).map(|(scale, flow)| scale_color(scale.position(flow.abs() as f32)))
+}
+
+/// What is between two cells beside each other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Border {
+    /// Both are one node, or there is no cell on either side.
+    None,
+    /// A resistor leads across.
+    Open,
+    /// Nothing flows across.
+    Wall,
+}
+
+/// Seen from above. `front` has the index of the layer whose cell is seen at each node.
+fn cell_lines(
+    area: Rect,
+    colors: &BoardColors,
+    view: &BoardView,
+    layers: &[NetLayer<'_>],
+    front: &[u32],
+    shapes: &mut Vec<Shape>,
+) {
+    let Some(grid) = layers.first().map(NetLayer::grid) else { return };
+    let Some(corners) = view.to_board(area.min).zip(view.to_board(area.max)) else { return };
+    let corners = [corners.0, corners.1];
+    // Those on the screen, with one more on each side
+    let range = |k: usize, count: usize| {
+        let [a, b] = corners.map(|corner| (corner[k] - grid.origin[k]) / grid.cell_m);
+        let first = a.min(b).floor().max(0.0) as usize;
+        first.min(count)..((a.max(b) + 2.0).max(0.0) as usize).min(count)
+    };
+    let ranges = [range(0, grid.nx), range(1, grid.ny)];
+    let index = |i: usize, j: usize| (i < grid.nx && j < grid.ny).then(|| grid.index(i, j));
+    let layer_at = |node: Option<usize>| node.and_then(|node| layers.get(front[node] as usize).map(|layer| (front[node], node, layer)));
+    let border = |before: Option<usize>, after: Option<usize>, is_y: bool| match (layer_at(before), layer_at(after)) {
+        (None, None) => Border::None,
+        (Some((a, before, layer)), Some((b, after, _))) if a == b => {
+            if layer.link(before, Way::along(is_y)).is_some() {
+                Border::Open
+            } else if layer.is_joined(before) && layer.is_joined(after) {
+                Border::None
+            } else {
+                Border::Wall
+            }
+        }
+        _ => Border::Wall,
+    };
+
+    let strength = (((grid.cell_m * view.pixels_per_m - LINES_FROM_PX) / 5.0) as f32).clamp(0.15, 1.0);
+    let open = Stroke::new(1.0, colors.canvas.gamma_multiply(0.75 * strength));
+    let wall = Stroke::new(1.5, colors.text.gamma_multiply(0.8 * strength));
+    let corner = |k: usize, at: usize| grid.origin[k] + (at as f64 - 0.5) * grid.cell_m;
+    let (mut lines, mut walls) = (Vec::new(), Vec::new());
+    // A line goes on for as long as it is of the same kind
+    for is_y in [false, true] {
+        let [across, along] = if is_y { [1, 0] } else { [0, 1] };
+        let node = |at: usize, step: usize| if is_y { index(step, at) } else { index(at, step) };
+        for at in ranges[across].start..=ranges[across].end {
+            let kind = |step: usize| border(at.checked_sub(1).and_then(|before| node(before, step)), node(at, step), is_y);
+            let mut steps = ranges[along].clone().peekable();
+            while let Some(first) = steps.next() {
+                let own = kind(first);
+                let mut last = first;
+                while let Some(next) = steps.next_if(|&step| kind(step) == own) {
+                    last = next;
+                }
+                let end = |step: usize| {
+                    let mut p = [0.0; 2];
+                    p[across] = corner(across, at);
+                    p[along] = corner(along, step);
+                    view.seen_from_above(p)
+                };
+                let ends = [end(first), end(last + 1)];
+                match own {
+                    Border::None => {}
+                    Border::Open => lines.push(ends),
+                    Border::Wall => walls.push(ends),
+                }
+            }
+        }
     }
+    shapes.extend(lines.into_iter().map(|ends| Shape::line_segment(ends, open)));
+    shapes.extend(walls.into_iter().map(|ends| Shape::line_segment(ends, wall)));
 }
 
 /// Lines from `a` to `b` as the symbol of a resistor.
@@ -225,89 +345,195 @@ fn direction(is_y: bool, flow: f64) -> &'static str {
 }
 
 impl PcbImportPage {
-    /// The nodes and resistors on the screen, coloured by what flows in them if it is known. There are none if the view isn't
-    /// close enough. Seen from above, only the upper one of those behind each other.
-    pub(super) fn draw_mesh(&self, painter: &Painter, colors: &BoardColors, view: &BoardView, scale: Option<&Scale>) -> ShownMesh {
+    /// The uppermost row of the stackup with a part of the network that isn't hidden, as it is seen in `view`.
+    pub(super) fn front_mesh_row(&self, view: &BoardView) -> Option<usize> {
+        let shown = self.shown_network()?;
+        let layers = shown.network_layers();
+        self.rows_from_front(view).into_iter().find(|row| layers.iter().any(|layer| layer.row() == *row))
+    }
+
+    /// Of the copper layers that aren't hidden.
+    fn rows_from_front(&self, view: &BoardView) -> Vec<usize> {
+        let mut layers = self.canvas.layers_from_front();
+        if view.is_3d {
+            layers.sort_unstable();
+            if view.eye().is_some_and(|eye| eye[2] < 0.0) {
+                layers.reverse();
+            }
+        }
+        layers.into_iter().map(|layer| self.board.layers[layer].stackup_row).collect()
+    }
+
+    /// The lines between the cells, and close up the nodes and resistors, coloured by what flows in them if it is known. Only
+    /// of the upper cell of those behind each other, as it hides the others. In 3D they are already part of the picture.
+    pub(super) fn draw_mesh(&self, frame: &CanvasFrame, colors: &BoardColors, scale: Option<&Scale>) -> ShownMesh {
         let layers = self.shown_network().map_or_else(Vec::new, |shown| shown.network_layers());
-        let Some(cell_px) = layers.first().map(|layer| layer.grid().cell_m * view.pixels_per_m) else { return ShownMesh::default() };
-        if cell_px < SHOWN_FROM_PX {
+        // All of them have the same one
+        let Some(grid) = layers.first().map(NetLayer::grid) else { return ShownMesh::default() };
+        let pointer = frame.response.hover_pos().filter(|_| !frame.is_on_axes);
+        let cell_px = grid.cell_m * frame.view.pixels_per_m;
+        if cell_px < LINES_FROM_PX {
             return ShownMesh::default();
         }
-        let spans = self.board.stackup.z_spans_from_bottom();
-        let mut shown = ShownMesh { parts: Vec::new(), cell_px: cell_px as f32 };
-        let mut taken: HashSet<(usize, Option<bool>)> = HashSet::new();
-        let mut is_free = |key| view.is_3d || taken.insert(key);
-        let mut area = painter.clip_rect();
-        let axes = Rect::from_min_max(pos2(area.right() - AXES_PX, area.top()), pos2(area.right(), area.top() + AXES_PX));
-        if view.is_3d {
-            // Above the line of text there
-            area.max.y -= 22.0;
+        if frame.view.is_3d {
+            self.draw_selected_part(frame, colors, &layers);
+            let pointed_at = pointer.and_then(|at| self.part_in_3d(&frame.view, &layers, at));
+            return ShownMesh { pointed_at, has_resistors: true, is_close: cell_px >= SHOWN_FROM_PX_3D };
         }
-        let painter = &painter.with_clip_rect(area);
-        for board_layer in self.canvas.layers_from_front() {
-            let row = self.board.layers[board_layer].stackup_row;
-            let z = spans[row].1;
-            for (index, layer) in layers.iter().enumerate().filter(|(_, layer)| layer.row() == row) {
-                let at = |node: usize| {
-                    let [x, y] = layer.grid().position(node);
-                    view.project([x, y, z])
-                };
-                for node in nodes_near(layer.grid(), |p, reach_m| {
-                    let near = view.project([p[0], p[1], z]);
-                    // In 3D the closest ones are larger than those in the middle
-                    near.is_some_and(|at| area.expand((3.0 * reach_m * view.pixels_per_m) as f32).contains(at))
+        let parts = self.draw_mesh_2d(frame, colors, scale, &layers);
+        let is_close = cell_px >= SHOWN_FROM_PX;
+        let pointed_at = pointer.and_then(|at| closest_part(&parts, cell_px as f32, at));
+        ShownMesh { pointed_at, has_resistors: is_close, is_close }
+    }
+
+    /// Returns the parts on the screen, from where to where.
+    fn draw_mesh_2d(
+        &self,
+        frame: &CanvasFrame,
+        colors: &BoardColors,
+        scale: Option<&Scale>,
+        layers: &[NetLayer<'_>],
+    ) -> Vec<(MeshPart, [Pos2; 2])> {
+        let (painter, view) = (&frame.painter, &frame.view);
+        let Some(grid) = layers.first().map(NetLayer::grid) else { return Vec::new() };
+        let cell_px = (grid.cell_m * view.pixels_per_m) as f32;
+        let area = painter.clip_rect();
+        let mut shapes = Vec::new();
+        // The layer whose cell is seen at each node, and those with a cell there
+        let mut front = vec![HIDDEN; grid.nodes()];
+        let mut near = Vec::new();
+        for row in self.rows_from_front(view) {
+            // Of two nets in one cell, the last is drawn over the others
+            for (index, layer) in layers.iter().enumerate().rev().filter(|(_, layer)| layer.row() == row) {
+                for node in nodes_near(grid, |p, reach_m| {
+                    area.expand((reach_m * view.pixels_per_m) as f32).contains(view.seen_from_above(p))
                 }) {
-                    if !layer.is_node(node) {
-                        continue;
-                    }
-                    let Some(from) = at(node) else { continue };
-                    if !area.expand(shown.cell_px).contains(from) || view.is_3d && axes.contains(from) {
-                        continue;
-                    }
-                    if is_free((node, None)) {
-                        shown.parts.push((MeshPart::Cell { layer: index, node }, [from; 2]));
-                    }
-                    for is_y in [false, true] {
-                        let Some(link) = layer.link(node, Way::along(is_y)) else { continue };
-                        if is_free((node, Some(is_y)))
-                            && let Some(to) = at(link.to)
-                        {
-                            shown.parts.push((MeshPart::Resistor { layer: index, node, is_y }, [from, to]));
+                    if layer.is_node(node) && (front[node] == HIDDEN || layers[front[node] as usize].row() == row) {
+                        if front[node] == HIDDEN {
+                            front[node] = index as u32;
                         }
+                        near.push((index, node));
                     }
                 }
             }
         }
+        cell_lines(area, colors, view, layers, &front, &mut shapes);
+        if f64::from(cell_px) < SHOWN_FROM_PX {
+            painter.set(frame.below_labels, Shape::Vec(shapes));
+            return Vec::new();
+        }
 
-        let widest = (0.3 * shown.cell_px).min(6.0);
-        for &(part, [a, b]) in &shown.parts {
+        let mut parts = Vec::new();
+        let at = |node: usize| view.seen_from_above(grid.position(node));
+        let row_seen = |node: usize| layers.get(front[node] as usize).map(NetLayer::row);
+        for (index, node) in near {
+            let (layer, from) = (&layers[index], at(node));
+            if !area.expand(cell_px).contains(from) {
+                continue;
+            }
+            parts.push((MeshPart::Cell { layer: index, node }, [from; 2]));
+            for is_y in [false, true] {
+                if let Some(link) = layer.link(node, Way::along(is_y))
+                    && row_seen(link.to) == Some(layer.row())
+                {
+                    parts.push((MeshPart::Resistor { layer: index, node, is_y }, [from, at(link.to)]));
+                }
+            }
+        }
+
+        let widest = (0.14 * cell_px).clamp(1.0, 4.0);
+        for &(part, [a, b]) in &parts {
             let MeshPart::Resistor { layer, node, is_y } = part else { continue };
             let flow = layers[layer].link(node, Way::along(is_y)).and_then(|link| link.flow);
-            let color = scale.zip(flow).map(|(scale, flow)| scale_color(scale.position(flow.abs() as f32)));
-            let color = color.unwrap_or(colors.text_muted);
-            if cell_px >= ZIGZAG_FROM_PX {
-                painter.add(Shape::line(zigzag(a, b), Stroke::new(2.0, color)));
+            let color = flow_color(scale, flow).unwrap_or(colors.text_muted);
+            if f64::from(cell_px) >= ZIGZAG_FROM_PX {
+                shapes.push(Shape::line(zigzag(a, b), Stroke::new(2.0, color)));
             } else {
                 let width = 1.0 + (widest - 1.0) * layers[layer].weight(node, is_y);
-                painter.line_segment([a, b], Stroke::new(width, color));
+                shapes.push(Shape::line_segment([a, b], Stroke::new(width, color)));
             }
         }
-        for &(part, [at, _]) in &shown.parts {
+        for &(part, [at, _]) in &parts {
             let MeshPart::Cell { layer, node } = part else { continue };
-            if layers[layer].is_joined(node) {
-                painter.circle_filled(at, 0.28 * shown.cell_px.min(40.0), colors.measure);
-            } else {
-                painter.circle_filled(at, 0.1 * shown.cell_px.min(30.0), colors.text);
+            // A pad or a via has one node for all of its cells
+            if !layers[layer].is_joined(node) {
+                shapes.push(Shape::circle_filled(at, 0.1 * cell_px.min(30.0), colors.text));
             }
         }
+        painter.set(frame.below_labels, Shape::Vec(shapes));
         if let Some(part) = self.power.selected_part
-            && let Some(&(_, [a, b])) = shown.parts.iter().find(|(other, _)| *other == part)
+            && parts.iter().any(|(other, _)| *other == part)
         {
-            let around = 0.4 * a.distance(b) + 8.0;
-            painter.circle_stroke(a + 0.5 * (b - a), around, Stroke::new(4.0, colors.canvas));
-            painter.circle_stroke(a + 0.5 * (b - a), around, Stroke::new(2.0, colors.hover));
+            self.draw_selected_part(frame, colors, layers);
         }
-        shown
+        parts
+    }
+
+    /// A ring around it, also if it is behind something in 3D.
+    fn draw_selected_part(&self, frame: &CanvasFrame, colors: &BoardColors, layers: &[NetLayer<'_>]) {
+        let Some(part) = self.power.selected_part.filter(|part| part.is_in(layers)) else { return };
+        let layer = &layers[part.layer()];
+        if !self.rows_from_front(&frame.view).contains(&layer.row()) {
+            return;
+        }
+        let z = self.board.stackup.z_spans_from_bottom()[layer.row()].1;
+        let at = |node: usize| {
+            let [x, y] = layer.grid().position(node);
+            frame.view.project([x, y, z])
+        };
+        let ends = match part {
+            MeshPart::Cell { node, .. } => [node; 2],
+            MeshPart::Resistor { node, is_y, .. } => [node, layer.link(node, Way::along(is_y)).map_or(node, |link| link.to)],
+        };
+        let [Some(a), Some(b)] = ends.map(at) else { return };
+        let (middle, around) = (a + 0.5 * (b - a), 0.4 * a.distance(b) + 8.0);
+        frame.painter.circle_stroke(middle, around, Stroke::new(4.0, colors.canvas));
+        frame.painter.circle_stroke(middle, around, Stroke::new(2.0, colors.hover));
+    }
+
+    /// What is under the pointer in 3D.
+    fn part_in_3d(&self, view: &BoardView, layers: &[NetLayer<'_>], pointer: Pos2) -> Option<MeshPart> {
+        let grid = layers.first()?.grid();
+        let spans = self.board.stackup.z_spans_from_bottom();
+        let crossing = |row: usize| Some(Crossing { row, at: view.at_height(pointer, spans[row].1)? });
+        let way: Vec<Crossing> = self.rows_from_front(view).into_iter().filter_map(crossing).collect();
+        let vias = self.power.solved.iter().flat_map(|solved| &solved.results.vias).filter(|_| self.canvas.show_pth_drills);
+        let barrels: Vec<Barrel> =
+            vias.map(|via| Barrel { position_m: via.position_m, radius_m: 0.5 * via.drill_diameter_m }).collect();
+        // Of two nets in one cell, the last is drawn over the others
+        let layer_at = |row: usize, node: usize| layers.iter().rposition(|layer| layer.row() == row && layer.is_node(node));
+        let (crossing, node) = first_cell(&way, grid, |row, node| layer_at(row, node).is_some(), &barrels)?;
+        let index = layer_at(crossing.row, node)?;
+        // Further away they have faded out. That is how far apart the lines are, which the angle makes closer
+        let [x, y] = grid.position(node);
+        let corners = [[x, y], [x + grid.cell_m, y], [x, y + grid.cell_m]];
+        let [Some(own), Some(right), Some(up)] = corners.map(|[x, y]| view.project([x, y, spans[crossing.row].1])) else {
+            return None;
+        };
+        let (right, up) = (right - own, up - own);
+        let apart = (right.x * up.y - right.y * up.x).abs() / right.length().max(up.length()).max(1e-6);
+        if f64::from(apart) < LINES_FROM_PX {
+            return None;
+        }
+
+        // Flat and in cells, as from the side they look shorter in one direction
+        let flat = |p: [f64; 2]| {
+            let middle = grid.position(node);
+            let [x, y] = [0, 1].map(|k| ((p[k] - middle[k]) / grid.cell_m) as f32);
+            pos2(x, y)
+        };
+        let mut parts = vec![(MeshPart::Cell { layer: index, node }, [Pos2::ZERO; 2])];
+        for is_y in [false, true] {
+            // Those that begin here, and those that end here
+            let before = node.checked_sub(if is_y { grid.nx } else { 1 });
+            for from in [Some(node), before].into_iter().flatten() {
+                if let Some(link) = layers[index].link(from, Way::along(is_y)) {
+                    let ends = [from, link.to].map(|node| flat(grid.position(node)));
+                    parts.push((MeshPart::Resistor { layer: index, node: from, is_y }, ends));
+                }
+            }
+        }
+        closest_part(&parts, 1.0, flat(crossing.at))
     }
 
     /// In a few words, for the pointer.
@@ -354,20 +580,19 @@ impl PcbImportPage {
             .leave(BOARD_MIN_WIDTH)
             .show(ui, |ui| {
                 ui::panel_stack(ui, "pcb_power_mesh:details_scroll", |ui| {
-                    ui::panel(ui, "Network", |ui| self.mesh_size_ui(ui));
+                    ui::panel(ui, "Network", |ui| focus = self.mesh_size_ui(ui));
                     self.mesh_part_ui(ui);
                     if self.power.network == Network::Current {
-                        ui::panel(ui, "Closed Gaps", |ui| focus = self.gaps_ui(ui));
+                        ui::panel(ui, "Closed Gaps", |ui| focus = focus.or(self.gaps_ui(ui).map(view_around)));
                     }
                 });
             });
-        if let Some(at) = focus {
-            self.canvas.focus = Some(view_around(at));
-        }
+        self.canvas.focus = focus.or(self.canvas.focus);
         ui::main_area(ui, |ui| self.board_canvas_ui(ui, BoardTab::PowerMesh));
     }
 
-    fn mesh_size_ui(&self, ui: &mut egui::Ui) {
+    /// Returns where the view should go.
+    fn mesh_size_ui(&self, ui: &mut egui::Ui) -> Option<([f64; 2], [f64; 2])> {
         let Some(shown) = self.shown_network() else {
             let why = match self.power.previewed_mesh(&self.board) {
                 Some(Err(why)) => why,
@@ -375,10 +600,10 @@ impl PcbImportPage {
                 _ => "Pick a pad on the Viewer tab first",
             };
             ui.weak(why);
-            return;
+            return None;
         };
         let layers = shown.network_layers();
-        let Some(grid) = layers.first().map(NetLayer::grid) else { return };
+        let grid = layers.first()?.grid();
         let [nodes, resistors] = shown.network_size;
         let mut rows = vec![
             ("Cell width", format!("{:.0} µm", 1e6 * grid.cell_m)),
@@ -399,6 +624,14 @@ impl PcbImportPage {
         if shown.solved.is_none() {
             ui.weak("Nothing is solved in it yet. Calculate on the Viewer tab to see what flows.");
         }
+        if self.power.shows_resistors {
+            return None;
+        }
+        ui.add_space(4.0);
+        let button = ui.button("Zoom to cells").on_hover_text("To where something is put on the board, close enough for the resistors");
+        let at = self.marked_ends().first().map(|(end, ..)| end.position_m).filter(|_| button.clicked())?;
+        let reach_m = CLOSE_UP_CELLS * grid.cell_m;
+        Some((at.map(|x| x - reach_m), at.map(|x| x + reach_m)))
     }
 
     /// Where the view should go.
@@ -435,7 +668,12 @@ impl PcbImportPage {
         let layers = shown.as_ref().map_or_else(Vec::new, Shown::network_layers);
         let part = self.power.selected_part.zip(shown.as_ref()).filter(|(part, _)| part.is_in(&layers));
         let Some((part, shown)) = part else {
-            ui::panel(ui, "Selected", |ui| ui.weak("Zoom in until the resistors show, then click one of them or a node."));
+            let hint = if self.power.shows_resistors {
+                "Click a resistor or a node to see what is known of it."
+            } else {
+                "Zoom in until the resistors show, then click one of them or a node."
+            };
+            ui::panel(ui, "Selected", |ui| ui.weak(hint));
             return;
         };
         let title = if matches!(part, MeshPart::Cell { .. }) { "Node" } else { "Resistor" };
@@ -585,9 +823,10 @@ mod tests {
         let node = MeshPart::Cell { layer: 0, node: 0 };
         let right = MeshPart::Resistor { layer: 0, node: 0, is_y: false };
         let [a, b] = [Pos2::new(0.0, 0.0), Pos2::new(20.0, 0.0)];
-        let shown = ShownMesh { parts: vec![(node, [a; 2]), (right, [a, b])], cell_px: 20.0 };
-        assert_eq!(shown.at(Pos2::new(2.0, 1.0)), Some(node));
-        assert_eq!(shown.at(Pos2::new(9.0, 3.0)), Some(right));
-        assert_eq!(shown.at(Pos2::new(9.0, 14.0)), None);
+        let parts = [(node, [a; 2]), (right, [a, b])];
+        let at = |x: f32, y: f32| closest_part(&parts, 20.0, Pos2::new(x, y));
+        assert_eq!(at(2.0, 1.0), Some(node));
+        assert_eq!(at(9.0, 3.0), Some(right));
+        assert_eq!(at(9.0, 14.0), None);
     }
 }

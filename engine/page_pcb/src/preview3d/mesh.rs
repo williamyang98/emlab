@@ -95,11 +95,19 @@ pub struct CopperMap {
     pub image: egui::ColorImage,
 }
 
+/// How opaque a pixel of [`CopperMaps`] is whose cell is one with its neighbours. They have no line between them.
+pub const JOINED_ALPHA: u8 = 200;
+
 /// Pictures on the copper, all with the same size and on the same part of the board.
 pub struct CopperMaps {
     /// The lowest and the highest corner of that part (metres).
     pub corners_m: [[f64; 2]; 2],
     pub maps: Vec<CopperMap>,
+    /// Each pixel is a cell of a mesh. They take the place of the copper, as flat sheets with lines between the cells.
+    pub is_cells: bool,
+    /// For each of the maps, the colour of what leads from a cell to the next one in x and in y. Alpha is how wide it is,
+    /// without an effect on the colour, or 0 if there is nothing. Empty if none are shown.
+    pub links: Vec<[egui::ColorImage; 2]>,
 }
 
 impl CopperMaps {
@@ -154,8 +162,10 @@ pub fn build_board_mesh_3d(
     // 1. Copper layers + PTH via barrels: opaque, or see-through if something else is highlighted
     // -------------------------------------------------------------------------
     let mut faded = MeshBuilder::default();
+    // The cells of a mesh take the place of all copper
+    let is_mesh = opts.maps.is_some_and(|maps| maps.is_cells);
     for (l_idx, layer) in board.layers.iter().enumerate() {
-        if !opts.layer_visible.get(l_idx).copied().unwrap_or(true) {
+        if is_mesh || !opts.layer_visible.get(l_idx).copied().unwrap_or(true) {
             continue;
         }
         let (z0_raw, z1_raw) = z_spans[layer.stackup_row];
@@ -253,6 +263,17 @@ pub fn build_board_mesh_3d(
         }
     }
 
+    for (index, map) in opts.maps.iter().filter(|maps| maps.is_cells).flat_map(|maps| maps.maps.iter().enumerate()) {
+        let is_shown = |(at, layer): (usize, &pcb_import::CopperLayer)| {
+            layer.stackup_row == map.row && opts.layer_visible.get(at).copied().unwrap_or(true)
+        };
+        if let Some(maps) = opts.maps.filter(|_| board.layers.iter().enumerate().any(is_shown)) {
+            let [[x0, y0], [x1, y1]] = maps.corners_m.map(map_xy);
+            let z = map_z(z_spans[map.row].1);
+            b.map = index as f32;
+            b.push_quad([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z], [0.0, 0.0, 1.0], UNMAPPED);
+        }
+    }
     b.map = -1.0;
     // PTH via barrels (opaque metallic gold cylinders)
     if opts.show_pth_drills {
@@ -272,6 +293,10 @@ pub fn build_board_mesh_3d(
                     let radius = (0.5 * d.drill_diameter_m) as f32;
                     b.push_hole(d.ends().map(map_xy), radius, low, high, [*red, *green, *blue, 1.0]);
                 }
+                continue;
+            }
+            // Once it is solved, those without a colour aren't part of the mesh
+            if is_mesh && !opts.barrels.is_empty() {
                 continue;
             }
             let is_hl = opts.highlight.has_drill(d);
@@ -814,7 +839,7 @@ mod tests {
         let board = PcbBoard::demo_4layer_single_ended();
         let image = egui::ColorImage::new([1, 1], vec![egui::Color32::RED]);
         let map = CopperMap { row: 0, net: Some("SIG1".into()), image };
-        let maps = Arc::new(CopperMaps { corners_m: [[0.0; 2], [1.0; 2]], maps: vec![map] });
+        let maps = Arc::new(CopperMaps { corners_m: [[0.0; 2], [1.0; 2]], maps: vec![map], is_cells: false, links: Vec::new() });
         let parts = [[0.0, 0.8e-3], [0.8e-3, 1.6e-3]].map(|z_m| BarrelPart { z_m, color: [1.0, 0.0, 0.0] });
         let hole = board.drills.iter().position(|hole| hole.net.as_deref() == Some("SIG1")).unwrap();
         let barrels = BTreeMap::from([(hole, parts.to_vec())]);
@@ -843,5 +868,36 @@ mod tests {
         assert!(copper.clone().any(|v| is_red(&v)), "the via has the colour of its load");
         let highlight = PcbTheme::default().palette().highlight;
         assert!(copper.into_iter().all(|v| v.color[..3] != highlight[..3]));
+    }
+
+    #[test]
+    fn the_cells_of_a_mesh_take_the_place_of_the_copper() {
+        let board = PcbBoard::demo_4layer_single_ended();
+        let map = |row: usize| {
+            let image = egui::ColorImage::new([1, 1], vec![egui::Color32::RED]);
+            CopperMap { row, net: Some("SIG1".into()), image }
+        };
+        let rows: Vec<usize> = board.layers.iter().map(|layer| layer.stackup_row).collect();
+        let corners_m = [[1e-3; 2], [3e-3; 2]];
+        let maps = Arc::new(CopperMaps { corners_m, maps: vec![map(rows[0]), map(rows[1])], is_cells: true, links: Vec::new() });
+        let opts = Mesh3dOptions {
+            // Without the second layer
+            layer_visible: &[true, false],
+            show_pth_drills: false,
+            show_npth_drills: false,
+            fill_pours: true,
+            highlight: &Highlight::default(),
+            z_scale: 1.0,
+            dielectric_alpha: 0.0,
+            theme: PcbTheme::default(),
+            volumes: &[],
+            maps: Some(&maps),
+            barrels: &BTreeMap::new(),
+        };
+        let mesh = build_board_mesh_3d(&board, &[], &opts);
+        assert_eq!(mesh.opaque_index_count, 6, "a flat sheet, and no copper");
+        assert!(mesh.vertices[..4].iter().all(|vertex| vertex.map == 0.0));
+        let width = mesh.vertices[1].pos[0] - mesh.vertices[0].pos[0];
+        assert!((width - 2e-3).abs() < 1e-8, "{width}");
     }
 }
