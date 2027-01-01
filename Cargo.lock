@@ -6387,6 +6387,7 @@ dependencies = [
  "electrostatic_2d",
  "env_logger",
  "gpu_common",
+ "image",
  "job_pool",
  "log",
  "mem_track",

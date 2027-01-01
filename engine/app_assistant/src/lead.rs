@@ -9,7 +9,7 @@ use egui::{
 use visualiser_ui::ui::{Palette, Tone, filled_button, icon_text, icons, tone_label, tone_text};
 
 use crate::{
-    card::show_card,
+    card::{card_title, show_card},
     controls::{act_on, response},
     guide::{End, Guide, Hands},
     ring::draw_ring,
@@ -25,6 +25,8 @@ const LOOK_EVERY_S: f64 = 0.1;
 #[derive(Default)]
 pub(crate) struct Lead {
     guide: Option<Guide>,
+    /// The name of the agent, or empty.
+    who: String,
     /// Counts the guides, as a new one takes the place of the old one.
     number: u64,
     /// The model knows how it ended.
@@ -42,9 +44,10 @@ pub(crate) struct Lead {
 }
 
 impl Lead {
-    pub fn start(&mut self, guide: Guide) {
+    pub fn start(&mut self, guide: Guide, who: &str) {
         *self = Self {
             guide: Some(guide),
+            who: who.to_owned(),
             number: self.number + 1,
             card_size: self.card_size,
             ..Self::default()
@@ -54,6 +57,11 @@ impl Lead {
     /// Something else takes its place.
     pub fn clear(&mut self) {
         (self.guide, self.number) = (None, self.number + 1);
+    }
+
+    /// Whether the user is on it.
+    pub fn is_busy(&self) -> bool {
+        self.guide.as_ref().is_some_and(|guide| guide.end().is_none())
     }
 
     /// What nothing else should cover. Empty if the user isn't on a guide.
@@ -129,7 +137,7 @@ impl egui::Plugin for Lead {
         let id = "assistant_guide_card";
         self.shown.extend(shown);
         let card = show_card(&ctx, id, tone, &mut self.card_size, &self.shown, |ui| {
-            card_ui(ui, guide, tone, now_s, is_hidden)
+            card_ui(ui, guide, &self.who, tone, now_s, is_hidden)
         });
         self.shown.push(card.response.rect);
         if card.inner {
@@ -175,7 +183,7 @@ impl egui::Plugin for Lead {
 }
 
 /// Draws what is in the card, and returns whether the user wants to see the control.
-fn card_ui(ui: &mut Ui, guide: &mut Guide, tone: Tone, now_s: f64, is_hidden: bool) -> bool {
+fn card_ui(ui: &mut Ui, guide: &mut Guide, who: &str, tone: Tone, now_s: f64, is_hidden: bool) -> bool {
     let pal = Palette::of_ui(ui);
     let is_over = guide.end().is_some();
     let (step, number, count) = guide.step();
@@ -190,7 +198,7 @@ fn card_ui(ui: &mut Ui, guide: &mut Guide, tone: Tone, now_s: f64, is_hidden: bo
         return false;
     }
     let title = format!("Step {number} of {count}");
-    tone_label(ui, tone, icon_text(icons::ICON_INFO, title));
+    card_title(ui, tone, icon_text(icons::ICON_INFO, title), who);
     ui.add(Label::new(RichText::new(say).color(pal.text)).wrap());
     let mut note = guide.note().to_owned();
     if let (Some(value), Some(_), false) = (&value, guide.node(), guide.is_met()) {

@@ -18,7 +18,8 @@ pub struct SiteLinks {
     pub rust_docs: String,
 }
 
-/// The name of the app, a tab for every page and the choice of theme.
+/// The name of the app, a tab for every page and the choice of theme. In the desktop app, the robot for AI agents is at the
+/// far right.
 ///
 /// On a website the name and the tabs are links, so that the browser's back button and new tabs work, and it also
 /// links to the docs.
@@ -35,6 +36,11 @@ impl<'a> AppHeader<'a> {
 
     /// Returns the page to switch to. On a website that is always `None`: a click changes the address instead.
     pub fn show(self, ui: &mut Ui) -> Option<PageId> {
+        self.show_with(ui, |_| ())
+    }
+
+    /// [`Self::show`], with what `add_last` draws at the far right.
+    pub fn show_with(self, ui: &mut Ui, mut add_last: impl FnMut(&mut Ui)) -> Option<PageId> {
         // No vertical margin, so the selected tab's underline sits on the panel's edge.
         let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 0));
         let bar = egui::Panel::top(ID).frame(frame).show(ui, |ui| {
@@ -42,10 +48,10 @@ impl<'a> AppHeader<'a> {
             let available = ui.available_width();
             ui::shrink_to_fit(ui, ID, Vec::new(), available, |ui, has_small_docs| {
                 if !has_small_docs {
-                    return self.row_ui(ui, false, false);
+                    return self.row_ui(ui, false, false, &mut add_last);
                 }
                 let picked = ui::shrink_to_fit(ui, "workbench_app_header_tabs", Vec::new(), available, |ui, is_narrow| {
-                    self.row_ui(ui, true, is_narrow)
+                    self.row_ui(ui, true, is_narrow, &mut add_last)
                 });
                 (picked, available)
             })
@@ -54,7 +60,13 @@ impl<'a> AppHeader<'a> {
     }
 
     /// Returns the page that was clicked, and the width that the row needs.
-    fn row_ui(&self, ui: &mut Ui, has_small_docs: bool, is_narrow: bool) -> (Option<PageId>, f32) {
+    fn row_ui(
+        &self,
+        ui: &mut Ui,
+        has_small_docs: bool,
+        is_narrow: bool,
+        add_last: &mut dyn FnMut(&mut Ui),
+    ) -> (Option<PageId>, f32) {
         let gap = ui.spacing().item_spacing.x;
         let ((picked, left), right) = egui::Sides::new().height(HEIGHT).shrink_left().show(
             ui,
@@ -66,6 +78,7 @@ impl<'a> AppHeader<'a> {
                 (picked, ui.min_rect().width())
             },
             |ui| {
+                add_last(ui);
                 ui::theme_picker(ui);
                 self.docs_ui(ui, has_small_docs);
                 ui.min_rect().width()

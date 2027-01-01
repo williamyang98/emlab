@@ -14,13 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use egui::accesskit::Role;
+use app_assistant::window::Agents;
+use egui::{Rect, accesskit::Role, pos2};
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use page_line::LinePage;
 use page_pcb::PcbImportPage;
 use page_via::{Tab, ViaPage};
 use phased_array_3d::PhasedArray3dPage;
-use visualiser_ui::{kittest, ui::theme};
+use visualiser_ui::{kittest, ui::{Palette, theme}};
+use workbench_app::app::{PageId, WorkbenchApp};
 
 /// Small enough that the text can still be read in the README.
 const SIZE: [f32; 2] = [1600.0, 900.0];
@@ -58,14 +60,22 @@ fn open<P: 'static>(
     h
 }
 
-fn save<P>(mut h: Harness<'static, P>, name: &str) {
+fn save<P>(h: Harness<'static, P>, name: &str) {
+    save_part(h, name, Rect::EVERYTHING);
+}
+
+/// Only what is in `part` of the window.
+fn save_part<P>(mut h: Harness<'static, P>, name: &str, part: Rect) {
+    let part = part.intersect(h.ctx.content_rect()) * h.ctx.pixels_per_point();
+    let (x, y, width, height) = (part.left() as u32, part.top() as u32, part.width() as u32, part.height() as u32);
     let dir = repository().join("web_app/docs/public/screenshots");
     // So that nothing looks as if the pointer was over it
     h.remove_cursor();
     for (theme, suffix) in [(egui::Theme::Light, "light"), (egui::Theme::Dark, "dark")] {
         h.ctx.set_theme(theme);
         h.run_steps(8);
-        h.render().unwrap().save(dir.join(format!("{name}_{suffix}.png"))).unwrap();
+        let picture = image::imageops::crop_imm(&h.render().unwrap(), x, y, width, height).to_image();
+        picture.save(dir.join(format!("{name}_{suffix}.png"))).unwrap();
     }
 }
 
@@ -216,4 +226,47 @@ fn gpu_phased_array_3d() {
     press(&mut h, Role::CheckBox, "Show 3D Volume");
     zoom_in(&mut h, "3D scene", 1.5);
     save(h, "phased_array_3d");
+}
+
+/// The app, with a ring around something.
+struct Ringed {
+    app: WorkbenchApp,
+    ring: Option<Rect>,
+}
+
+impl eframe::App for Ringed {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+        if let Some(around) = self.ring {
+            let stroke = egui::Stroke::new(2.5, Palette::of_ui(ui).fail);
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("readme_ring"));
+            ui.ctx().layer_painter(layer).circle_stroke(around.center(), around.width().max(around.height()) / 2.0 + 2.0, stroke);
+        }
+    }
+}
+
+/// The corner of the app with the robot, and how to connect an agent in its window.
+#[test]
+#[ignore = "readme: redraws a screenshot"]
+fn gpu_ai_agents() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("readme-agents/assistant.json");
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_pixels_per_point(2.0)
+        .with_accessibility_check(false)
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(kittest::shared_render_state()))
+        .build_eframe(move |cc| {
+            theme::install(&cc.egui_ctx);
+            let mut agents = Agents::new(&cc.egui_ctx, file, |_| ());
+            agents.set_program(r"C:\Tools\impedance-lab\workbench_app.exe");
+            Ringed { app: WorkbenchApp::new(PageId::TransmissionLine, None).with_agents(agents), ring: None }
+        });
+    h.set_render_cursor(false);
+    step_until(&mut h, |h| h.query_by_label("2D only").is_some());
+    let robot = h.get_by_label_contains("AI agents:");
+    let around = robot.rect();
+    robot.click();
+    h.run_steps(3);
+    h.state_mut().ring = Some(around);
+    save_part(h, "ai_agents", Rect::from_min_max(pos2(690.0, 0.0), pos2(1280.0, 476.0)));
 }

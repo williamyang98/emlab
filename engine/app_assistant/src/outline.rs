@@ -18,6 +18,10 @@ use crate::values::is_value;
 /// The name of the card that a guide or a proposal shows. What is in it is left out, as the model wrote it.
 pub(crate) const CARD: &str = "Card of the assistant";
 
+/// What the names of the window about the agents and of its button begin with. They are left out too, so that an agent
+/// can't suggest to change what it may do.
+pub(crate) const AGENTS: &str = "AI agents";
+
 /// Something on the page that has a name, a value or a text.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -67,7 +71,7 @@ impl Outline {
             .collect();
         while let Some((id, mut panel, mut is_in_list)) = todo.pop() {
             let Some(node) = nodes.get(&id) else { continue };
-            if node.label() == Some(CARD) {
+            if node.label().is_some_and(|label| label == CARD || label.starts_with(AGENTS)) {
                 continue;
             }
             if matches!(

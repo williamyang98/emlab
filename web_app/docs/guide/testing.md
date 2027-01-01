@@ -164,6 +164,8 @@ cargo test --release -p workbench_app --test assistant
 | What a step or a proposal does next | `app_assistant/src/guide.rs`, `proposal.rs` | A made-up page, as a list of items. Time is a number that the test counts up |
 | What a layout looks like as text | `app_assistant/src/outline.rs` | A small layout in `egui_kittest`, and its text |
 | What the server says to an AI program | `app_assistant/src/mcp.rs` | Lines of JSON in and out, with an app that is a fake |
+| Connecting, several agents, a wrong key | `app_assistant/tests/link.rs` | A server and agents in one program, without an app |
+| The robot and its window | `workbench_app/tests/agents.rs` | Agents that connect to the app. `gpu_preview` saves pictures |
 | A tool on a page | `workbench_app/tests/assistant.rs` | `App::call` calls it on a thread, as it waits for frames that the test draws. `App::call_while` also does what the user does meanwhile, such as a click on Apply |
 | That a new page works with it | Nothing to write | `gpu_every_page_has_names` opens every tab of every page |
 

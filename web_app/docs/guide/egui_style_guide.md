@@ -146,7 +146,7 @@ There are two rows. Only a page whose tools all work on the same input has a thi
 1. **The app row** (`AppHeader` in `engine/workbench_app/src/header.rs`) switches between pages, and has the light
    or dark theme. On the website its tabs are links such as `/app/#/via`, so that the browser's back button and new
    tabs work, and it also links to the home page and the docs. In a narrow window the docs become icons first, and
-   then the tabs.
+   then the tabs. In the desktop app, the robot for [AI agents](../design/assistant#in-the-app) is at the far right.
 2. **The view bar** (`ui::ViewBar`) has all navigation within a page:
    `[<Page Tabs> | Workbench | Profiler]`, then the page's tools. At the right are the PCB colours, if the page
    draws the layers of a board, and the style gallery.

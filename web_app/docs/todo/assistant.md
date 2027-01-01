@@ -5,11 +5,10 @@ A user can ask their own AI model about the desktop app. How that works is in
 
 ## Getting started
 
-- **Nobody finds it.** It is only turned on with `--assistant`, which a new user doesn't know of. An Assistant button in the
-  header could open a window with a switch, the text to copy for the user's AI program with the path filled in, what the model can
-  see, and when it last asked for something. The app saves no settings on the desktop today, so the switch would be off after every
-  start. Where: `link::serve` in `engine/app_assistant`, called in `engine/workbench_app/src/main.rs`. Done when
-  somebody can connect a model without a command line for the app.
+- **An agent can't connect with an address.** It always starts `workbench_app mcp`, which keeps the file of the app in use, so Windows
+  can't replace it in a build. MCP over HTTP at a fixed port would need no such program. It has to refuse websites: check the `Host` and
+  `Origin` of each request, and ask for a key that stays the same. Where: a second way in beside `link.rs`. Done when Claude Code
+  connects with `--transport http`, and a page in a browser can't.
 - **No small local model has tried it since it got better.** The first version was too hard for Qwen3.5 9B, and all good results
   since then are from Haiku. Where: the test `gpu_serve`, see [Trials with a model](../guide/testing#trials-with-a-model). Done when
   it is written down which is the smallest model that gets a line to 50 Ω for a beginner. If names, help texts and `guide`
@@ -26,11 +25,6 @@ A user can ask their own AI model about the desktop app. How that works is in
 - **Some plots can't be read, or don't say what they are of.** The lumped load of Tests and the memory plot of the profiler have no
   `PlotExport`, and those of the mesh comparison have no context. Where: `engine/page_tests_3d/src/mesh_comparison.rs` has the
   latter. Done when `read_plot` finds each and says what it is of.
-
-## Tests
-
-- **The connection has none.** Nothing checks that a wrong key is refused, or what a model hears while the app is closed. Where:
-  `engine/app_assistant/src/link.rs`. Done when both have a test, on a socket and a file of the test's own.
 
 ## In the browser
 

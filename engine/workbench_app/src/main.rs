@@ -9,7 +9,7 @@ static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::n
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
-    use app_assistant::{Assistant, link, mcp};
+    use app_assistant::{link, mcp, window::Agents};
     use clap::Parser as _;
     use workbench_app::app::{PageId, WorkbenchApp};
 
@@ -18,8 +18,9 @@ fn main() -> eframe::Result {
     if let Some(cli::Command::Mcp) = cli.command {
         let file = link::default_file().expect("a home folder");
         let pages: Vec<_> = PageId::ALL.iter().map(|page| (page.title(), page.about())).collect();
-        let call = |tool: &str, args| link::call(&file, tool, args);
-        let done = mcp::serve(&pages, std::io::stdin().lock(), std::io::stdout(), call);
+        let app = link::Bridge::new(file);
+        let (greet, call) = (|who| app.introduce(who), |tool: &str, args: &_| app.call(tool, args));
+        let done = mcp::serve(&pages, std::io::stdin().lock(), std::io::stdout(), greet, call);
         return done.map_err(|e| eframe::Error::AppCreation(e.into()));
     }
 
@@ -36,10 +37,17 @@ fn main() -> eframe::Result {
         native_options,
         Box::new(move |cc| {
             visualiser_ui::ui::theme::install(&cc.egui_ctx);
-            if cli.assistant && let Some(file) = link::default_file() {
-                link::serve(Assistant::new(&cc.egui_ctx, file.with_file_name("plots")), &file)?;
+            let mut app = WorkbenchApp::new(PageId::Tests, None);
+            if let Some(file) = link::default_file() {
+                app = app.with_agents(Agents::new(&cc.egui_ctx, file, |settings| {
+                    settings.is_on &= !cli.mcp_disable;
+                    if cli.mcp_port.is_some() {
+                        // Who names a port wants it on
+                        (settings.is_on, settings.port) = (true, cli.mcp_port);
+                    }
+                }));
             }
-            Ok(Box::new(WorkbenchApp::new(PageId::Tests, None)))
+            Ok(Box::new(app))
         }),
     )
 }

@@ -205,6 +205,9 @@ pub struct WorkbenchApp {
     transmission_line_page: Option<Result<LinePage, String>>,
     /// The profiler every page offers as a tab beside its workspace. Profiling starts the first time it is shown.
     profiler: SharedProfiler,
+    /// The AI agents that can see the app. Only the real app has them, and not one in a test.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<app_assistant::window::Agents>,
 }
 
 impl WorkbenchApp {
@@ -220,7 +223,32 @@ impl WorkbenchApp {
             via_page: None,
             transmission_line_page: None,
             profiler: SharedProfiler::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
         }
+    }
+
+    /// Lets AI agents connect, as `agents` says.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_agents(mut self, agents: app_assistant::window::Agents) -> Self {
+        self.agents = Some(agents);
+        self
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn agents(&mut self) -> Option<&mut app_assistant::window::Agents> {
+        self.agents.as_mut()
+    }
+
+    /// The bar at the top. Returns the page to switch to.
+    fn header_ui(&mut self, ui: &mut egui::Ui) -> Option<PageId> {
+        let header = AppHeader::new(self.active_page, self.site.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = &mut self.agents {
+            agents.window_ui(ui.ctx());
+            return header.show_with(ui, |ui| drop(agents.button(ui)));
+        }
+        header.show(ui)
     }
 
     pub fn show_page(&mut self, page: PageId) {
@@ -267,6 +295,13 @@ impl WorkbenchApp {
 }
 
 impl eframe::App for WorkbenchApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_exit(&mut self) {
+        if let Some(agents) = &self.agents {
+            agents.stop();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let _page = scope::Scope::enter_untimed(self.active_page.slug());
         StyleGallery::window_ui(ui.ctx());
@@ -277,7 +312,7 @@ impl eframe::App for WorkbenchApp {
             page.poll(ui.ctx());
         }
 
-        if let Some(page) = AppHeader::new(self.active_page, self.site.as_ref()).show(ui) {
+        if let Some(page) = self.header_ui(ui) {
             self.active_page = page;
         }
 

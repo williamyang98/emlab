@@ -36,6 +36,7 @@ env_logger = { workspace = true }
 egui_kittest = { workspace = true, features = ["eframe"] }
 serde_json = { workspace = true }
 egui-wgpu = { workspace = true }
+image = { workspace = true }
 visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

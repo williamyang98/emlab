@@ -1,10 +1,10 @@
 //! The card that a guide or a proposal shows to the user.
 
 use egui::{
-    Align2, Area, Context, Frame, Id, InnerResponse, Margin, Order, Rect, Stroke, Ui, Vec2,
+    Align, Align2, Area, Context, Frame, Id, InnerResponse, Layout, Margin, Order, Rect, Stroke, Ui, Vec2,
     accesskit::Role, vec2,
 };
-use visualiser_ui::ui::{Palette, Tone};
+use visualiser_ui::ui::{Palette, Tone, tone_label};
 
 use crate::outline::CARD;
 
@@ -60,4 +60,14 @@ pub(crate) fn show_card<R>(
         });
     *size = card.response.rect.size();
     card
+}
+
+/// The first line of a card, with the name of the agent at the right, if it has one.
+pub(crate) fn card_title(ui: &mut Ui, tone: Tone, title: String, who: &str) {
+    ui.horizontal(|ui| {
+        tone_label(ui, tone, title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(who).weak()).truncate());
+        });
+    });
 }

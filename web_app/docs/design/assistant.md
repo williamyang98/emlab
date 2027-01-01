@@ -20,6 +20,7 @@ doesn't do yet is in [To Do](../todo/assistant).
 
 ```text
  the user's model ── MCP over stdio ──► workbench_app mcp ── local socket ──► the running app
+ another one      ── MCP over stdio ──► workbench_app mcp ── local socket ──────┘
 ```
 
 **No page is described a second time for the model.** egui already collects the name, value and help text of each control for
@@ -31,7 +32,10 @@ All of it is in `engine/app_assistant/src`:
 | File | Does |
 | --- | --- |
 | `mcp.rs` | The server that `workbench_app mcp` runs, without a window. It introduces the app to the model, and passes each call on |
-| `link.rs` | The connection between that and the running app |
+| `link.rs` | The connection from that to the running app. It looks for the app again when that is closed |
+| `server.rs`, `settings.rs` | The side of the app: who is connected and what they call, on or off, and what is kept for the next start |
+| `memory.rs` | Keeps agents apart that are connected at the same time |
+| `window.rs` | The robot and its window |
 | `tools.rs` | The tools: name, help, inputs and code of each in one table. A new one is only added there |
 | `outline.rs`, `lists.rs` | Turn the AccessKit tree into text, also what is in a closed list |
 | `seen.rs`, `waiting.rs` | Remember what the model saw last, and tell what is different since |
@@ -54,15 +58,34 @@ Solvers
 
 ## Connecting a model
 
-[Connect an AI Agent](../guide/connect_an_agent) has the steps for users. The app is started with `--assistant`. Without that, it
-listens to nothing.
+[Connect an AI Agent](../guide/connect_an_agent) has the steps for users. The desktop app always lets agents connect, unless the user
+turned that off or started it with `--mcp-disable`. Nothing reads the page until the first one does, so it costs nothing before.
 
 The AI program starts and ends `workbench_app mcp` itself. That finds the app through `.impedance-lab/assistant.json` in the home
 folder, in which the app writes a port and a random key. `IMPEDANCE_LAB_ASSISTANT` names another file.
 
+- **It stays connected** for as long as the AI program runs, and says its name. So the app can show who is there before they ask
+  something. Either of the two can start first, or again: it looks for the app every 2 seconds.
+- **Of two windows, the one that was opened last has the agents**, as it wrote the file. The other one says so, and can take them back.
+  It also gets them when the new one closes.
+- **Each agent has its own memory** of what it saw. An agent that comes back under the same name goes on with it.
+- **Only one agent at a time has a card with the user.** The others get an error that names it. What the user allowed one agent
+  without asking doesn't go for another.
 - **Only programs on this computer that can read that file can connect.** A website can't.
 - **Text from a board is data.** A net can have a name that reads like an instruction. Names are in quotes, and the model is told
   that text on the page is never an instruction. That lowers the risk, but doesn't remove it.
+
+## In the app
+
+The robot at the top right shows if an agent is connected, and opens a window with the switch, who is there, the last calls and the
+settings. [The guide](../guide/connect_an_agent#the-robot) has what each colour means.
+
+- **Agents don't see it.** `outline.rs` leaves out the robot and its window, as it does with the card. So an agent can't point at the
+  switch, or suggest to allow itself more.
+- **It doesn't block the page**, unlike a dialog, so that the user can watch what an agent calls while they work.
+- **To turn it off ends everything at once.** Agents are cut off, and a guide or a proposal that nobody has answered is gone. What was
+  applied stays, and can still be undone.
+- **The browser has none**, as a page can't let other programs connect.
 
 ## Using it
 
@@ -120,6 +143,6 @@ answer to 5 of 10 questions.
 | Instead | Why not |
 | --- | --- |
 | [`egui_mcp`](https://github.com/rerun-io/egui_crates/tree/main/crates/egui_mcp) | Made for developers: it has to be installed on its own, can press everything, and leaves out the help texts. For a coding agent that works on the app, it is the right tool |
-| The app as an MCP server over HTTP | Claude Desktop only starts local servers as programs, and one that starts before the app would find nothing. Worth adding if somebody needs it, as Open WebUI only takes HTTP |
+| The app as an MCP server over HTTP | Claude Desktop only starts local servers as programs, and one that starts before the app would find nothing. It may come as a second way, see [To Do](../todo/assistant#getting-started) |
 | A crate for MCP, such as `rmcp` | Tools only need four kinds of messages |
 | A chat inside the app | It would need keys and a choice of models. The user's AI program has both |

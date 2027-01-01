@@ -94,12 +94,17 @@ Or use the same app [in your browser](https://williamyang98.github.io/emlab/), i
 
 Your own AI agent can see the desktop app over MCP, show you where to click, and suggest values that you apply or not:
 
-1. Start the app with `cargo run --release -p workbench_app -- --assistant`.
-2. Add it to your agent, once. For Claude Code, with the full path of the app:
+1. Start the app with `cargo run --release -p workbench_app`. The robot at the top right shows if an agent is connected.
+2. Add it to your agent, once. Click the robot to copy this for Claude Code, with the full path of the app:
    ```bash
    claude mcp add impedance-lab -- "<repository>/target/release/workbench_app" mcp
    ```
 3. Ask it something, such as "How do I get 50 ohm?"
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/ai_agents_dark.png">
+  <img width="590" alt="The robot at the top right of the app with a ring around it, and its window with the command that connects Claude Code" src="web_app/docs/public/screenshots/ai_agents_light.png">
+</picture>
 
 [Connect an AI Agent](https://williamyang98.github.io/emlab/docs/guide/connect_an_agent.html) has the steps for other programs, what
 the agent can see, and what to do if it doesn't connect. The version in the browser can't connect to one.

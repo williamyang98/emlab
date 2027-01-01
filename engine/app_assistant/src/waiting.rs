@@ -30,7 +30,7 @@ impl Assistant {
     pub(crate) fn wait_for_proposal(&self, longest: Duration) -> Result<String> {
         let start = Instant::now();
         let mut now = self.see()?;
-        let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
+        let before = lock(&self.memory.seen).get_or_insert_with(|| now.clone()).clone();
         let first = self.offer().map(|news| news.number);
         loop {
             // It is told here in full
@@ -49,7 +49,7 @@ impl Assistant {
                 let mut changes = now.changes_since(&before);
                 changes.retain(|change| !news.follows.contains(change));
                 let changes = now.text_after(&before, &changes, &news.follows);
-                *lock(&self.seen) = Some(now);
+                *lock(&self.memory.seen) = Some(now);
                 return Ok(format!("{text}\n\n{changes}"));
             }
             if start.elapsed() >= longest {
@@ -66,7 +66,7 @@ impl Assistant {
     pub(crate) fn wait_for_guide(&self, longest: Duration) -> Result<String> {
         let start = Instant::now();
         let mut now = self.see()?;
-        let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
+        let before = lock(&self.memory.seen).get_or_insert_with(|| now.clone()).clone();
         let first = self.lead().map(|(number, _)| number);
         let mut ended_at = None;
         loop {
@@ -85,7 +85,7 @@ impl Assistant {
                 if !now.is_catching_up() || ended_at.elapsed() >= TOLD_AFTER {
                     let changes = now.changes_since(&before);
                     let text = now.text_since(&before, &changes);
-                    *lock(&self.seen) = Some(now);
+                    *lock(&self.memory.seen) = Some(now);
                     self.ctx.with_plugin(Lead::tell);
                     return Ok(format!("{}\n\n{text}", guide.text()));
                 }
@@ -105,7 +105,7 @@ impl Assistant {
                     return Ok(now.with_solvers(text));
                 }
                 let changes = now.text_since(&before, &changes);
-                *lock(&self.seen) = Some(now);
+                *lock(&self.memory.seen) = Some(now);
                 return Ok(format!("{text}\n\n{changes}"));
             } else if start.elapsed() >= longest {
                 return Ok(now.with_solvers(format!(
@@ -130,7 +130,7 @@ impl Assistant {
             return self.wait_for_guide(longest);
         }
         let mut now = self.see()?;
-        let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
+        let before = lock(&self.memory.seen).get_or_insert_with(|| now.clone()).clone();
         if let Some(name) = solver
             && now.solver(name).is_none()
         {
@@ -180,7 +180,7 @@ impl Assistant {
             };
             if is_done {
                 let text = now.text_since(&before, &changes);
-                *lock(&self.seen) = Some(now);
+                *lock(&self.memory.seen) = Some(now);
                 return Ok(text);
             }
             if is_over {

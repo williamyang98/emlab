@@ -16,7 +16,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    card::show_card,
+    card::{card_title, show_card},
     controls::{act_on, response},
     lead::Lead,
     outline::Outline,
@@ -64,6 +64,8 @@ pub(crate) struct News {
 #[derive(Default)]
 pub(crate) struct Offer {
     proposal: Option<Proposal>,
+    /// The name of the agent, or empty.
+    who: String,
     /// Counts the proposals, as a new one takes the place of the old one.
     number: u64,
     /// What the model knows of it.
@@ -99,7 +101,7 @@ pub(crate) struct Offer {
 impl Offer {
     /// Asks the user about `proposal`, or applies it if they allowed that. `keeps_design` is whether the page can go back
     /// exactly.
-    pub fn start(&mut self, mut proposal: Proposal, page: &Seen, keeps_design: bool) {
+    pub fn start(&mut self, mut proposal: Proposal, page: &Seen, keeps_design: bool, who: &str) {
         let before = self.page_before.take().filter(|_| self.is_maybe_changed);
         self.clear();
         self.can_be_auto = keeps_design && !proposal.needs_user(page);
@@ -116,6 +118,7 @@ impl Offer {
             proposal.apply_by_itself();
         }
         self.proposal = Some(proposal);
+        self.who = who.to_owned();
     }
 
     /// Refuses once to put back what only followed from the last proposal.
@@ -134,6 +137,7 @@ impl Offer {
         let mut cleared = Self {
             number: self.number + 1,
             card_size: self.card_size,
+            who: std::mem::take(&mut self.who),
             overruled_by: self.overruled_by.take(),
             ..Self::default()
         };
@@ -143,6 +147,30 @@ impl Offer {
             cleared.copies = std::mem::take(&mut self.copies);
         }
         *self = cleared;
+    }
+
+    /// Whether the user has to decide, or lets the model go on by itself.
+    pub fn is_busy(&self) -> bool {
+        let is_open = |proposal: &Proposal| proposal.is_at_work() || proposal.phase() == Phase::Asked;
+        self.auto == Auto::On || self.proposal.as_ref().is_some_and(is_open)
+    }
+
+    /// Another agent begins, so nothing goes on from here.
+    pub fn forget(&mut self) {
+        *self = Self { number: self.number + 1, card_size: self.card_size, ..Self::default() };
+    }
+
+    /// The agent is gone. What it applied stays, and can be taken back.
+    pub fn withdraw(&mut self) {
+        if let Some(proposal) = &mut self.proposal {
+            proposal.halt();
+        }
+        if self.auto == Auto::On {
+            self.end_auto(Auto::Stopped);
+        }
+        if self.proposal.as_ref().is_some_and(|proposal| proposal.phase() == Phase::Asked) {
+            self.clear();
+        }
     }
 
     /// The user decides about each proposal again.
@@ -304,7 +332,7 @@ impl egui::Plugin for Offer {
             let mut shown = Shown::default();
             if has_proposal && let Some(proposal) = &mut self.proposal {
                 let ticked = self.can_be_auto.then_some(&mut self.is_ticked);
-                shown = card_ui(ui, proposal, tone, self.auto, ticked);
+                shown = card_ui(ui, proposal, &self.who, tone, self.auto, ticked);
             }
             if self.auto != Auto::Off {
                 let is_at_work = self.proposal.as_ref().is_some_and(Proposal::is_at_work);
@@ -477,6 +505,7 @@ fn in_a_sentence(name: &str) -> String {
 fn card_ui(
     ui: &mut Ui,
     proposal: &mut Proposal,
+    who: &str,
     tone: Tone,
     auto: Auto,
     ticked: Option<&mut bool>,
@@ -493,7 +522,7 @@ fn card_ui(
         (_, None) => (icons::ICON_CHECK_CIRCLE, "All is as before"),
         (_, Some(_)) => (icons::ICON_WARNING, "Not all is as before"),
     };
-    tone_label(ui, tone, icon_text(icon, title));
+    card_title(ui, tone, icon_text(icon, title), who);
     if let Some(problem) = proposal.problem() {
         let problem = tone_text(ui, Tone::Warn, problem);
         ui.add(Label::new(problem).wrap());

@@ -25,6 +25,7 @@ use crate::{
     guide::{self, Guide, Step},
     lead::Lead,
     lists::Lists,
+    memory::{Memories, Memory},
     offer::{News, Offer},
     outline::{Item, Outline, Places},
     proposal::{self, Change, Proposal},
@@ -62,8 +63,9 @@ pub struct Assistant {
     pub(crate) ctx: Context,
     /// Where `export_plot` saves.
     plots_folder: PathBuf,
-    /// What the model saw last. Two models at once would share it.
-    pub(crate) seen: Arc<Mutex<Option<Seen>>>,
+    /// Of the agent that this is for.
+    pub(crate) memory: Arc<Memory>,
+    pub(crate) memories: Arc<Mutex<Memories>>,
     places: Arc<Mutex<Places>>,
     /// Held while the plots of a frame are collected, as there is one place for them.
     plots: Arc<Mutex<()>>,
@@ -84,7 +86,8 @@ impl Assistant {
         Self {
             ctx: ctx.clone(),
             plots_folder: plots_folder.into(),
-            seen: Arc::default(),
+            memory: Arc::default(),
+            memories: Arc::default(),
             places: Arc::default(),
             plots: Arc::default(),
             reading_lists: Arc::default(),
@@ -155,7 +158,7 @@ impl Assistant {
                 lead.tell();
             }
         });
-        *lock(&self.seen) = Some(now);
+        *lock(&self.memory.seen) = Some(now);
         Ok(text)
     }
 
@@ -226,8 +229,11 @@ impl Assistant {
         format!(" Do you mean one of these: {}?", names.join(", "))
     }
 
-    /// The guide that the user is on, with its number.
+    /// The guide of this agent that the user is on, with its number.
     pub(crate) fn lead(&self) -> Option<(u64, Guide)> {
+        if !self.has_user() {
+            return None;
+        }
         let lead = |lead: &mut Lead| lead.untold().map(|(number, guide)| (number, guide.clone()));
         self.ctx.with_plugin(lead).flatten()
     }
@@ -236,21 +242,27 @@ impl Assistant {
         if steps.is_empty() {
             return Err("`guide` needs at least one step".to_owned());
         }
+        self.check_user_is_free()?;
         self.check_not_at_work()?;
         // What is there before the user begins
         let mut now = self.see()?;
         self.read_lists_of(&mut now.page, steps.iter().map(|step| &step.control))?;
         guide::check(&steps, &now.page)?;
-        lock(&self.seen).get_or_insert(now);
+        lock(&self.memory.seen).get_or_insert(now);
+        self.take_user();
         self.ctx.with_plugin(Offer::clear);
+        let who = &self.memory.name;
         self.ctx
-            .with_plugin(|lead: &mut Lead| lead.start(Guide::new(steps)));
+            .with_plugin(|lead: &mut Lead| lead.start(Guide::new(steps), who));
         self.ctx.request_repaint();
         self.wait_for_guide(WAIT)
     }
 
-    /// What the model doesn't know yet of the proposal that the user has.
+    /// What the model doesn't know yet of its proposal that the user has.
     pub(crate) fn offer(&self) -> Option<News> {
+        if !self.has_user() {
+            return None;
+        }
         self.ctx
             .with_plugin(|offer: &mut Offer| offer.untold())
             .flatten()
@@ -268,6 +280,7 @@ impl Assistant {
         if changes.is_empty() {
             return Err("`propose` needs at least one change".to_owned());
         }
+        self.check_user_is_free()?;
         self.check_not_at_work()?;
         // The page gives out copies if it keeps its design
         want_copies(&self.ctx);
@@ -282,14 +295,15 @@ impl Assistant {
                 .find(|name| why.contains(*name));
             why + &missing.map_or_else(String::new, |name| self.hint(&now.page, name))
         })?;
+        self.take_user();
         self.ctx
             .with_plugin(|offer: &mut Offer| offer.check(&changes, &now.page))
             .unwrap_or(Ok(()))?;
         let proposal = Proposal::new(changes, say.to_owned(), &now);
-        lock(&self.seen).get_or_insert_with(|| now.clone());
+        lock(&self.memory.seen).get_or_insert_with(|| now.clone());
         self.ctx.with_plugin(Lead::clear);
         self.ctx
-            .with_plugin(|offer: &mut Offer| offer.start(proposal, &now, keeps_design));
+            .with_plugin(|offer: &mut Offer| offer.start(proposal, &now, keeps_design, &self.memory.name));
         self.ctx.request_repaint();
         self.wait_for_proposal(WAIT)
     }

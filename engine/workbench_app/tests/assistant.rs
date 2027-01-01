@@ -672,7 +672,9 @@ fn gpu_serve() {
         for file in &files {
             scope.spawn(|| {
                 let mut app = App::new(PageId::Tests);
-                app_assistant::link::serve(app.assistant.clone(), file).unwrap();
+                let assistant = app.assistant.clone();
+                let server = app_assistant::server::Server::new(file.clone(), move |who| assistant.visit(who), || ());
+                server.start(None);
                 let user = file.with_added_extension("user");
                 while files[0].exists() {
                     act_as_user(&user, &mut app.window);
