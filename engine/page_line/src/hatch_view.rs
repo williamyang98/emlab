@@ -2,7 +2,7 @@
 //! steps from the impedance over solid planes to that over hatched ones, and the charge and the current behind them from
 //! above.
 //!
-//! @design(planar_mom)
+//! @design(solver/planar_mom#look-at-it)
 
 use egui::{Align2, Key, Rect, Sense, Stroke, StrokeKind, WidgetInfo, vec2};
 use electrostatic_2d_ui::{Viewport2d, Workbench2dData};

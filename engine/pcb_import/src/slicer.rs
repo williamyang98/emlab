@@ -6,7 +6,7 @@
 //! [`PcbBoard::stackup`], and builds a [`ContinuousScene2d`] + [`Mesher2d`] ready for
 //! [`electrostatic_2d::solve_tem`].
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#cut-across-the-trace)
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

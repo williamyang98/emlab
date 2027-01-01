@@ -1,4 +1,6 @@
 //! The board as a scene for the solver, which knows no boards.
+//!
+//! @design(analysis/board_power#how-it-is-solved)
 
 use std::collections::BTreeSet;
 

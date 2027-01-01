@@ -1,6 +1,6 @@
 //! Solves the pieces of a [`TracePlan`], each on its own. [`TracePlan::cascade`] joins them.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#running-it)
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

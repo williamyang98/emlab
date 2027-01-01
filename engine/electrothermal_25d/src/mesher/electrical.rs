@@ -1,4 +1,6 @@
 //! The scene as sheets that current flows in.
+//!
+//! @design(solver/electrothermal_25d#from-shapes-to-resistors)
 
 use std::collections::HashMap;
 

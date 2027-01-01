@@ -10,7 +10,7 @@
 //! pins such as `U4.29` or places on the copper. All copper that they connect to is solved, on every layer. This knows
 //! boards, pins and limits, and [`electrothermal_25d`] knows how current and heat flow. [`analyze`] does all steps at once.
 //!
-//! @design(board_power)
+//! @design(analysis/board_power)
 
 mod config;
 mod jobs;

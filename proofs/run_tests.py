@@ -66,6 +66,11 @@ def test_doc_paths() -> int:
     from .test_doc_paths import test
     return test()
 
+@register_test("doc_links")
+def test_doc_links() -> int:
+    from .test_doc_links import test
+    return test()
+
 def main() -> int:
     DEFAULT_TESTS = [test.name for test in TESTS]
     parser = argparse.ArgumentParser(

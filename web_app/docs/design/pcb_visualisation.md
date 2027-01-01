@@ -117,7 +117,7 @@ To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter
   - **`Mesh`** (secondary): grid summary, display & cutaway (`Clip X/Y/Z`, `Colour by`), grading rulers, mesh-line table, equivalent circuit R/C/L, inspected cell, and painter's list.
 
 ### The Board Viewer of PCB Import
-The page has one tab for each tool: Importer, Trace Impedance, [DC Power](./board_power) and 3D Sim. Each has its own tabs in the row below
+The page has one tab for each tool: Importer, Trace Impedance, [DC Power](./analysis/board_power) and 3D Sim. Each has its own tabs in the row below
 (`tools.rs`), and a click on a tool opens the tab that was last open there. All of them share one board view and the tabs beside it (`board_tabs_ui`), so the zoom
 and the visible layers stay the same.
 

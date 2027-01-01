@@ -1,6 +1,6 @@
 # Power on a board
 
-How warm a trace gets when a current flows through it. That depends on everything in [the solver of current and heat](../design/electrothermal_25d): the resistance of the copper, which grows with its temperature, how heat spreads in the board, and how it gets to the air. Checks with a formula are [with its design](../design/electrothermal_25d#how-close-it-is).
+How warm a trace gets when a current flows through it. That depends on everything in [the solver of current and heat](../design/solver/electrothermal_25d): the resistance of the copper, which grows with its temperature, how heat spreads in the board, and how it gets to the air. Checks with a formula are [with its design](../design/solver/electrothermal_25d#how-close-it-is).
 
 IPC-2152 is the standard for how much current a trace on a circuit board can carry. Its charts are from measurements, and they are what most calculators of trace width use. Agreeing with them says that our results are right, not that a board complies with anything.
 
@@ -74,7 +74,7 @@ field of a stripline does, which has an exact formula, and from there through th
 | **Only from the trace to the planes**, 0.5 to 4 mm | −9 to −4 % | −6 to −4 % | −10 to +5 % |
 
 The last row has the effect of the sandwich on its own. In the formula each plane has one temperature, but here it is warmest right at the trace, so
-less is left between them. The cells are 0.05 mm, and [larger ones are further off](../design/board_power#what-to-be-careful-with).
+less is left between them. The cells are 0.05 mm, and [larger ones are further off](../design/analysis/board_power#what-to-be-careful-with).
 
 ### A trace above planes, against IPC-2152
 
@@ -107,7 +107,7 @@ J. Adam, who wrote TRM, gives the rise of a trace on several boards. The limit i
 
 ## Direct or multigrid
 
-The equations of a board can be [solved in two ways](../design/electrothermal_25d#solving-it), which have to find the same. This only compares the two with each other. That
+The equations of a board can be [solved in two ways](../design/solver/electrothermal_25d#solving-it), which have to find the same. This only compares the two with each other. That
 both are right is what the sections above are for.
 
 | 60 × 40 mm, 2 mm trace with 5 A | Hottest | Voltage | Largest difference, anywhere |

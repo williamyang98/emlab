@@ -2,7 +2,7 @@
 //!
 //! Each run returns a full TDR curve, so the traces and the via are fitted at once instead of
 //! one after another or through a single scalar. How it works, how it differs between solvers and kinds of via,
-//! and how to extend it: @design(via_tuning). Keep that page in step with this file.
+//! and how to extend it: @design(analysis/via_tuning). Keep that page in step with this file.
 //! The fit of the via body is in `fit.rs`. `via_25d` and `via_3d` run it on their solvers.
 
 mod fit;

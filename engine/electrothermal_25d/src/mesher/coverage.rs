@@ -1,4 +1,6 @@
 //! How much of the sides between cells is copper.
+//!
+//! @design(solver/electrothermal_25d#from-shapes-to-resistors)
 
 use planar_shapes::{Interval, paint};
 

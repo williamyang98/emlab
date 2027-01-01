@@ -1,4 +1,6 @@
 //! A network as unknowns with conductances between them.
+//!
+//! @design(solver/electrothermal_25d#from-shapes-to-resistors)
 
 use sparse_cholesky::grid_order;
 

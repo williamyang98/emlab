@@ -2,7 +2,7 @@
 //! can be read and tested on its own: which layers, positions and directions the cuts have, where the ground is, which
 //! ground vias count for a via, and what else loads the trace.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#running-it)
 
 use job_pool::Shared;
 use serde::{Deserialize, Serialize};

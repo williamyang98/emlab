@@ -1,5 +1,7 @@
 //! What comes of a current: the verdict beside the board, and the tables of loads, vias and problems. They are below the
 //! board, and with more room on the Results tab.
+//!
+//! @design(analysis/board_power#on-the-page)
 
 use board_power::{Feed, PinResult, Place, PortResult, PowerResults, Problem};
 use visualiser_ui::ui::{self, Tone};

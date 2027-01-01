@@ -3,6 +3,8 @@
 //! Both are solved the same way. The unknowns are on the cells with copper, and what they make on all others is a
 //! product with [`Kernel`] in the spectrum. So no matrix is stored, and conjugate gradients needs 10 to 30 steps, as the
 //! inverse of the kernel is known too.
+//!
+//! @design(solver/planar_mom#charge-for-the-capacitance)
 
 use rf_math::EPSILON_0_SI;
 use rustfft::num_complex::Complex64;

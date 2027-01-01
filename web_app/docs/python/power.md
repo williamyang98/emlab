@@ -2,7 +2,7 @@
 
 [`em_lab.board_power`](./api/board_power.md) finds what happens to a board when current flows through it: the voltage that is
 lost on the way, how the vias share the current, and how warm the copper gets. It runs on the CPU, in about three seconds
-for a small board. [Power on a Board](../design/board_power.md) has the details, and [2.5D Current and Heat](../design/electrothermal_25d.md)
+for a small board. [Power on a Board](../design/analysis/board_power.md) has the details, and [2.5D Current and Heat](../design/solver/electrothermal_25d.md)
 how it is solved. DC Power in the app does the same by mouse.
 
 ## A supply and its loads

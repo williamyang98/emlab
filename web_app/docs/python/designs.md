@@ -87,7 +87,7 @@ print(f"3D to 2D: {np.median(measured.dielectric_db_per_m / in_2d.dielectric_db_
 ```
 
 It takes longer because it runs the line again without each loss, to
-[compare them](../design/line_solvers#loss-in-3d).
+[compare them](../design/solver/transmission_line#loss-in-3d).
 
 ## Comparing with a formula
 
@@ -204,7 +204,7 @@ print(f"the last one in 3D: {in_3d.z0_ohms:.1f} ohm")
 The share of copper doesn't set the impedance: a finer hatch is closer to solid. Bars are at 45° to the line, or along and
 across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars cross, and pairs stay centred.
 
-3D places its ports over copper [by itself](../design/line_solvers#hatched-planes-in-3d). It measures a hatched line at lower
+3D places its ports over copper [by itself](../design/solver/transmission_line#hatched-planes-in-3d). It measures a hatched line at lower
 frequencies than a solid one. To see what only the hatch changes, give the solid line the same pulse and read it over the same
 frequencies:
 
@@ -219,7 +219,7 @@ print(f"the hatch adds {in_3d.z0_ohms / before - 1:.0%}")
 2D gives 20 %. With both at their default settings, it would look like 17 %.
 
 In 2D the fields and the loss tangent are those of solid planes. What the openings change is worked out from above by
-[`em_lab.planar_mom`](./api/planar_mom.md), and put on top: see [how it works](../design/planar_mom). `solve` does all of it, but
+[`em_lab.planar_mom`](./api/planar_mom.md), and put on top: see [how it works](../design/solver/planar_mom). `solve` does all of it, but
 you can also take the steps yourself, for example with smaller cells:
 
 ```python
@@ -238,7 +238,7 @@ print(f"{line_2d.with_hatches(over_solid, effect).tem.z0_ohms:.1f} ohm")
 gets its impedance back, and a check in 3D.
 
 The `hatch` of the results also has the charge and the current on the copper from above, which the 2D Workbench
-[shows](../design/planar_mom#look-at-it). A pair has them for its odd mode in `signal`, and for the `even` one:
+[shows](../design/solver/planar_mom#look-at-it). A pair has them for its odd mode in `signal`, and for the `even` one:
 
 ```python
 effect = line_2d.solve(hatched).hatch
@@ -547,7 +547,7 @@ entry traces, and `"exit_trace_gap_m"` that of the exit traces. The one you leav
 Check wide antipads in 3D. There the end of a trace has no ground below it, which raises its impedance, and
 2.5D doesn't have that. `examples/demo_via_layers.py` shows how each layer changes a via, and the difference.
 
-[How the optimiser works](../design/via_tuning.md#the-optimiser) explains what it does in each run.
+[How the optimiser works](../design/analysis/via_tuning.md#the-optimiser) explains what it does in each run.
 
 ### The circuit of a via
 
@@ -567,7 +567,7 @@ for part in via_25d.solve(stubby).circuit:
 
 A stub is one part with more `parts` inside. The capacitance of a pad is what is left of `charge_f` without
 `plain_barrel_f`, and `heights_m` says where in the side view it was counted. [The 2.5D
-solver](../design/via_25d_solver.md) explains each kind.
+solver](../design/solver/via_25d.md) explains each kind.
 
 ### Tuning a via by hand
 
@@ -620,7 +620,7 @@ for _ in range(4):
 Keep the `damping`. A larger antipad and a smaller pad do nearly the same, so without it the fit asks for large changes
 that cancel each other, and the via gets worse. A long stub rings, and its changes add up less well.
 
-[Tuning a Via](../design/via_tuning.md) says which size to try for which fault in the TDR.
+[Tuning a Via](../design/analysis/via_tuning.md) says which size to try for which fault in the TDR.
 
 ## Customising a design
 

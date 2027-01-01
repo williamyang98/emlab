@@ -1,6 +1,6 @@
 //! [`ViaJumpPlan`]: a via of a trace as measured on the board, and the model of it for the 2.5D via solver.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#go-through-a-via)
 
 use serde::{Deserialize, Serialize};
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};

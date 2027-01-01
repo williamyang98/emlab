@@ -9,7 +9,7 @@
 //! - 2-port ABCD microwave cascade (including open-ended stubs and parallel-plate $Z_{\text{pp}}$)
 //!   + synthetic Gaussian-pulse TDR.
 //!
-//! Design overview: @design(via_25d_solver).
+//! Design overview: @design(solver/via_25d).
 
 pub mod cascade;
 pub mod circuit;

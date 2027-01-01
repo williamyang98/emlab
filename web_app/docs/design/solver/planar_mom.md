@@ -32,7 +32,7 @@ the trace is too far away to tell its bars apart.
 
 ## Step by step
 
-<!--@include: ../svgs/hatched_planes/steps.svg-->
+<!--@include: ../../svgs/hatched_planes/steps.svg-->
 
 *The steps for the microstrip of the [example](#an-example): 0.34 mm wide, on 0.2 mm of FR-4, over a hatch with 0.2 mm bars and
 0.6 mm gaps. The planes are seen from above, with the edges of the trace dashed.
@@ -51,16 +51,16 @@ Steps 3 and 4 use three methods together, and each has a job of its own:
 So the method of moments says *what* to solve, conjugate gradients *how* to get there, and the FFT makes each round quick. Step 5
 runs all three again for solid planes. Steps 1 and 6 need none of them.
 
-### Steps 1 and 2: one period, in cells
+### Steps 1 and 2: one period, in cells {#one-period-in-cells}
 
 - **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
   The solver only needs [half of it](#why-one-period-without-a-frequency-is-enough).
 - **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
   opening. Those with copper get the unknowns of the method of moments.
 - **Add the ground that links fence vias.** With vias along the guards, a strip of copper runs along each hatched plane below
-  them, over the bars and openings, [as in 3D](./line_solvers#hatched-planes-in-3d). The vias themselves aren't there.
+  them, over the bars and openings, [as in 3D](./transmission_line#hatched-planes-in-3d). The vias themselves aren't there.
 
-### Step 3: the charge, for the capacitance
+### Step 3: the charge, for the capacitance {#charge-for-the-capacitance}
 
 Put the trace at 1 V and all other copper at 0 V. Which charge on each cell makes these voltages?
 
@@ -91,7 +91,7 @@ This takes 10 to 30 rounds.
 
 $C$ is the charge on the trace at the end, divided by the length of the period.
 
-<!--@include: ../svgs/hatched_planes/rounds.svg-->
+<!--@include: ../../svgs/hatched_planes/rounds.svg-->
 
 *The charge on the hatched plane of the [example](#an-example). Round 1 isn't shown, as it adds hardly any charge.*
 
@@ -117,7 +117,7 @@ FFT is the usual shortcut for a blur:
    layers of the board.
 3. Another FFT turns the waves back into a picture: the voltage.
 
-<!--@include: ../svgs/hatched_planes/fft.svg-->
+<!--@include: ../../svgs/hatched_planes/fft.svg-->
 
 *A cut across the trace of the [example](#an-example), with a solid plane, once the charge is found. "3 per mm" is a wave that
 repeats three times in a millimetre.*
@@ -126,7 +126,7 @@ With a hatched plane, the waves of the charge on each layer also reach the other
 
 This gives the same result with about a thousand times less work. Step 4 uses it too, to get the magnetic field from the current.
 
-### Step 4: the current, for the inductance
+### Step 4: the current, for the inductance {#current-for-the-inductance}
 
 Send 1 A along the trace and back through the planes. At high frequency, the current spreads so that no magnetic field goes
 through the copper. The same methods find that spread, with the field in place of the voltage.
@@ -147,7 +147,7 @@ This also takes 10 to 30 rounds.
 
 $L$ follows from the energy of the magnetic field at the end.
 
-<!--@include: ../svgs/hatched_planes/current.svg-->
+<!--@include: ../../svgs/hatched_planes/current.svg-->
 
 *The current in the hatched plane of the [example](#an-example). The field in the openings isn't shown, as it may stay.*
 
@@ -159,7 +159,7 @@ $L$ follows from the energy of the magnetic field at the end.
 
 So $C$ comes from below and $L$ from above: with too few rounds, both would give an impedance that is too high.
 
-### Steps 5 and 6: solid planes, and the ratios
+### Steps 5 and 6: solid planes, and the ratios {#solid-planes-and-the-ratios}
 
 Do steps 3 and 4 again with solid planes, in cells of the same width. Correct all four results for the
 [thickness of the copper](#the-thickness-of-the-copper), as the solver only has flat sheets. Then scale the 2D result by what the
@@ -209,7 +209,7 @@ comes from:
 - **Only one period is drawn**, in a dashed outline, as that is what the solver has. **Repeat along the line** draws copies of it.
 - **The rounds before the last one aren't kept.** The panel beside the picture says how many it took.
 
-Python has the same pictures as arrays: [`results.hatch.pictures`](../python/designs#hatched-planes).
+Python has the same pictures as arrays: [`results.hatch.pictures`](../../python/designs#hatched-planes).
 
 ### From Python
 
@@ -221,7 +221,7 @@ Each step can be taken by itself, and `solve` of `em_lab.transmission_line_2d` g
 | Steps 2 to 5 | `PlanarLine.hatch_effect()`. `cell_m` and `width_m` set the cells of step 2 |
 | Step 6 | `with_hatches(results, effect)` |
 
-So you can change the copper or the cells in between: see [an example](../python/designs#hatched-planes).
+So you can change the copper or the cells in between: see [an example](../../python/designs#hatched-planes).
 
 ## The details
 
@@ -236,7 +236,7 @@ The rest of this part is the maths behind the steps, for those who want to check
   The pictures show the whole period.
 - **It is much finer than the wave.** Within a period, all of the line is at nearly the same moment of the wave, so the
   charge can be solved as if it stood still, and the current as if it were steady. This stops being true at about an
-  eighth of a wavelength per period, where [3D also stops](./line_solvers#hatched-planes-in-3d). Above that, the line has no
+  eighth of a wavelength per period, where [3D also stops](./transmission_line#hatched-planes-in-3d). Above that, the line has no
   single impedance.
 
 Planar solvers for whole boards use the method of moments too, but also have the frequency, radiation, and vias as currents that
@@ -320,7 +320,7 @@ $G_{ij}$ themselves, only what a guess leads to. That takes an FFT and one back,
 - **Some solves are not needed.** If both sides of the line are the same, the second trace of a pair and the second guard have the
   mirror image of what the first has.
 
-<!--@include: ../svgs/hatched_planes/convergence.svg-->
+<!--@include: ../../svgs/hatched_planes/convergence.svg-->
 
 *The [example](#an-example), with the worst voltage of all copper after each round. A solid plane has copper everywhere, so only
 the trace is left to find.*
@@ -376,7 +376,7 @@ drops out again, as 2D already has that.
 Nothing here is fitted to a hatched line. Two constants are fitted to traces over solid planes: how far before an edge the sums over the
 cells stop. The one for the electric field is what makes a thickness change $C$ as much as $L$ in air, as it has to.
 
-**How good it is.** Compared with [thick copper in the volume](../validation/lines#hatched-planes), the impedance is within 0.5 % for
+**How good it is.** Compared with [thick copper in the volume](../../validation/lines#hatched-planes), the impedance is within 0.5 % for
 copper of 35 µm on 0.2 mm, even with bars that are hardly wider than that. The worst that we know is a pair on a flexible board, over the
 openings: 2 % too high, instead of 4 %. The traces are 15 µm thick and close to each other there, with no copper below them,
 so the change isn't small any more.
@@ -385,7 +385,7 @@ so the change isn't small any more.
 
 At high frequency the current flows in a thin skin, and each ampere per metre of the surface loses power there. So the loss
 is the sum of its square, $\int H^2\, dA$, over both faces of all copper. 2D already gives it for solid planes, as a number of
-[squares per metre](./via_25d_solver#loss-in-the-copper). The hatch gives a factor for that number. Only the single or the odd
+[squares per metre](./via_25d#loss-in-the-copper). The hatch gives a factor for that number. Only the single or the odd
 mode has one, as those are the lines whose loss we show.
 
 **On the faces**, the field follows from the [current](#the-current). What goes through the sheets is known, and between them the field is the slope
@@ -421,14 +421,14 @@ current. For a microstrip of 0.34 mm on 0.2 mm, with smooth copper of 35 µm at 
 | 0.2 and 0.3 mm, 45° | 3128 | 6.56 dB/m |
 | 0.2 and 0.6 mm, 45° | 3379 | 6.23 dB/m |
 
-**It is a little too high.** Compared with [thick bars in the volume](../validation/lines#hatched-planes), all of the copper loses
+**It is a little too high.** Compared with [thick bars in the volume](../../validation/lines#hatched-planes), all of the copper loses
 1 to 7 % too much. The sides of the bars also carry current, which leaves less for their edges. The loss takes the current of
 flat sheets, and only the [impedance](#the-thickness-of-the-copper) is corrected for that. It is worst when the bars are hardly
 wider than the copper is thick: 12 % for bars of 50 µm and copper of 35 µm.
 
 ## Compared with 3D
 
-The [3D solver](./line_solvers#hatched-planes-in-3d) shares nothing with this but the design: it cuts the openings into the copper,
+The [3D solver](./transmission_line#hatched-planes-in-3d) shares nothing with this but the design: it cuts the openings into the copper,
 sends a pulse down the line and measures it at two ports. **What it can't tell us is who is right**, as it has an error of its
 own, from its cells and ports.
 
@@ -490,7 +490,7 @@ shifted trace is 0.28 mm beside the crossings of the bars.
 - **2D is mostly a little lower**, from 2.6 % below 3D to 0.3 % above it, and within 1.2 % for 11 of the 15.
 - **Where they differ most, 3D seems to be the one that is off.** Its cells take a hatch for more than it is, and finer ones bring it closer.
   For a trace over the openings of a hatch at 0°, 3D has +31.1 % with cells of 0.04 mm and +29.9 % with 0.028 mm. 2D has
-  +28.8 %, and a [third solver](../validation/lines#hatched-planes) in the volume, without ports, has +28.6 %.
+  +28.8 %, and a [third solver](../../validation/lines#hatched-planes) in the volume, without ports, has +28.6 %.
 - **The even mode of the coarse hatch is furthest off**, by 2.6 % with and without guards. There too, finer cells help 3D: without
   guards, it has +27.1 % with 0.04 mm, and +26.3 % with 0.03 mm.
 - **A fence doesn't close the hatch below the trace.** We used to leave out every opening that a via touched. With the
@@ -501,13 +501,13 @@ shifted trace is 0.28 mm beside the crossings of the bars.
 
 **With thick copper, they agree as well.** With copper of 35 µm and solder mask, the line of the example has 60.3 Ω in 2D and
 60.0 Ω in 3D. That is 0.5 % apart, as with a solid plane. The other hatches with thick copper, the limits of the tests, and what isn't checked at all are in
-[Lines and Pairs](../validation/lines#hatched-planes).
+[Lines and Pairs](../../validation/lines#hatched-planes).
 
 ## What it doesn't have
 
 - **Its own loss of the dielectrics.** The loss tangent of the line is that with solid planes. A hatch moves a little of the
   field into the air or out of it, and the loss tangent doesn't follow that. For the two hatches we tried, 3D has a loss
-  tangent [less than 1 % away](../validation/lines#loss).
+  tangent [less than 1 % away](../../validation/lines#loss).
 - **The loss of the copper for the even mode**, or without a thickness of the copper. 3D has the latter.
 - **The electric field around a hatched plane.** Only the charge and the current on the copper are worked out. The
   [cut across the line](#look-at-it) has solid planes.
@@ -517,7 +517,7 @@ shifted trace is 0.28 mm beside the crossings of the bars.
 
 ## On several workers
 
-A line runs [as a job](./web_workers) beside those of the fields, so it doesn't hold up the page. One with 20,000 cells or more on
+A line runs [as a job](../web_workers) beside those of the fields, so it doesn't hold up the page. One with 20,000 cells or more on
 all sheets is cut into jobs that run at the same time:
 
 | Stage | Jobs |
@@ -550,6 +550,6 @@ all sheets is cut into jobs that run at the same time:
 | `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
 | `web_app/scripts/draw_hatch_figures.py` | Draws the figures of the steps and the FFT from the solver. Run it again when that changes. Those of the rounds were drawn when it still kept each one |
 
-To make it faster, [benchmark](../guide/benchmark#hatched-planes) the scenarios `line_hatched/thin_pair_guards` and `line_hatched/presets`.
+To make it faster, [benchmark](../../guide/benchmark#hatched-planes) the scenarios `line_hatched/thin_pair_guards` and `line_hatched/presets`.
 In the browser, the FFTs use the SIMD of WebAssembly, which `.cargo/config.toml` turns on. The benchmarks don't measure that, but
 the Profiler of the Transmission Line page does.

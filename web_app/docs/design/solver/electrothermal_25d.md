@@ -1,7 +1,7 @@
 # 2.5D Current and Heat
 
 How `engine/electrothermal_25d` finds where direct current flows in copper, what it loses there, and how warm that makes everything.
-It knows sheets, barrels and materials, but no boards. [Power on a Board](./board_power) makes its scene from a board, and has how to use it.
+It knows sheets, barrels and materials, but no boards. [Power on a Board](../analysis/board_power) makes its scene from a board, and has how to use it.
 
 ## In short
 
@@ -56,7 +56,7 @@ The sheet is cut into square cells, with a node in the middle of each. Between t
 length $l$ and width $w$ has $\sigma t\, w / l$. From one cell to the next, $w$ and $l$ are both the size of the cell, so a whole one has
 $G = \sigma t$ whatever its size. For copper of 35 µm, that is a resistor of 0.49 mΩ.
 
-<!--@include: ../svgs/electrothermal_25d/cells.svg-->
+<!--@include: ../../svgs/electrothermal_25d/cells.svg-->
 
 *Two networks as the mesher makes them, with cells of 0.1 mm. The trace is 0.27 mm wide, and the via 0.3 mm. A resistor is drawn thicker the
 better it conducts.*
@@ -103,7 +103,7 @@ $A_{ab} = -G_{ab}$. A node only has a handful of neighbours, so almost all of $A
 It may only be zero if all voltages are. That holds if each connected piece has a way to zero. Heat always has one, through the air.
 Current has none, as only differences of voltage matter. So in each piece with a port, one node is set to 0 V and isn't an unknown. Pieces without a port are left out.
 
-[3D & 2D Electrostatic](../derivations/3d_electrostatic) derives the same kind of matrix from Maxwell's equations.
+[3D & 2D Electrostatic](../../derivations/3d_electrostatic) derives the same kind of matrix from Maxwell's equations.
 
 ### Ports with a voltage
 
@@ -162,7 +162,7 @@ operations. Several joined levels make both much larger. And each round with war
 ### Multigrid
 
 Start with a guess $\mathbf{v}$. What is left of the sources, $\mathbf{r} = \mathbf{b} - A \mathbf{v}$, can be worked out, and
-[the error $\mathbf{e}$ follows from it](../derivations/3d_electrostatic#transferring-residuals-instead-of-the-approximate-solution) by $A \mathbf{e} = \mathbf{r}$. That is as
+[the error $\mathbf{e}$ follows from it](../../derivations/3d_electrostatic#transferring-residuals-instead-of-the-approximate-solution) by $A \mathbf{e} = \mathbf{r}$. That is as
 hard to solve as before, but now a rough answer is enough, as the next step corrects it again.
 
 **Averaging removes what is rough.** Moving each node towards what its neighbours ask for evens out an error that differs between them. But one that is alike all over
@@ -171,7 +171,7 @@ a region looks right to every node in it, and it only changes from the edge inwa
 **A smaller network removes what is smooth.** An error that hardly differs between neighbours can be described with fewer nodes. In those, it has fewer cells
 to cross, so the same trick works again, on smaller and smaller networks. The last has at most 1,000 unknowns and is solved directly.
 
-<!--@include: ../svgs/electrothermal_25d/multigrid.svg-->
+<!--@include: ../../svgs/electrothermal_25d/multigrid.svg-->
 
 *The error of a guess for a sheet with a slot, from blue (too low) to red (too high). The last picture has as many rounds of averaging as the second, but with the smaller
 network in between.*
@@ -222,7 +222,7 @@ layers, 1.4 million unknowns for the heat and 2.4 million for the current:
 - **The result says what was used and why**, in `current_solved_by` and `heat_solved_by`. `DiscreteScene25d::unknowns` tells the sizes beforehand.
 - **To compare them**, solve one mesh with each, and take `Solution25d::differences`. Other cells would be another approximation, so it needs the same mesh.
 
-Having two also checks both, as they only share the matrix and how the smallest network is solved. They [find the same](../validation/power#direct-or-multigrid). Another way to solve it would be one more `Method`.
+Having two also checks both, as they only share the matrix and how the smallest network is solved. They [find the same](../../validation/power#direct-or-multigrid). Another way to solve it would be one more `Method`.
 
 ## What we didn't do
 
@@ -232,7 +232,7 @@ Having two also checks both, as they only share the matrix and how the smallest 
 | Cells of different sizes | Pays off if little of the area needs small cells. On a board there are traces, gaps and vias all over. It may for a large plane with one via |
 | Geometric multigrid, with larger and larger cells | They would close gaps and lose narrow traces, where the current can't flow the same way any more |
 | Solve on the GPU | Each step would be faster, but the browser and CI need a CPU version anyway |
-| Cooling that grows with the temperature | [Not yet](../todo/board_power). A constant number makes results too warm [above a rise of 30 K](../validation/power#against-the-charts-of-ipc-2152) |
+| Cooling that grows with the temperature | [Not yet](../../todo/board_power). A constant number makes results too warm [above a rise of 30 K](../../validation/power#against-the-charts-of-ipc-2152) |
 
 It also leaves out anything that changes over time, and the heat that leaves at the edges of the board.
 
@@ -253,4 +253,4 @@ The electrostatic solver is code of its own, but current in a sheet follows the 
 have square cells here, so this finds mistakes in the code rather than errors that all such cells have. Those show when the cells get smaller:
 from 0.1 to 0.025 mm the result changes by 0.02 %.
 
-[Validation](../validation/power) has the comparisons with measured traces and with 3D solvers.
+[Validation](../../validation/power) has the comparisons with measured traces and with 3D solvers.

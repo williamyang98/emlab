@@ -277,10 +277,11 @@ every reference matches a page.
 ## Design documents
 
 How a larger piece of the code works, at the level of its parts and rules, is written up in
-`web_app/docs/design/`. The code it describes carries an `@design(<page>)` comment, such as
-`@design(via_tuning)` for `web_app/docs/design/via_tuning.md`. Read the page before
-changing that code, and change the page in the same commit when the behaviour it describes changes.
-`python -m proofs.run_tests` checks that references and pages match.
+`web_app/docs/design/`: the solvers in `solver/`, what they are used for in `analysis/`, and the app beside them.
+The code it describes carries an `@design(<page>)` or `@design(<page>#<section>)` comment, such as
+`@design(solver/via_25d#loss-in-the-copper)` for that section of `web_app/docs/design/solver/via_25d.md`.
+Read it before changing that code, and change it in the same commit when the behaviour it describes changes.
+`python -m proofs.run_tests` checks that references, pages and sections match, also for links between docs.
 
 ## Validation
 

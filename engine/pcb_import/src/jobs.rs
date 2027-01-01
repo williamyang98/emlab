@@ -2,7 +2,7 @@
 //!
 //! The board and the plan are [`Shared`], so that a Web Worker gets each of them once. A cut is meshed in its job.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#running-it)
 //! @design(web_workers)
 
 use job_pool::{Job, JobContext, JobError, Shared, SharedData};

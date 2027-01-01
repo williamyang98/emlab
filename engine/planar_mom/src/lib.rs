@@ -17,7 +17,7 @@
 //!
 //! The effect also keeps the charge and the current that it comes from, as [`HatchPictures`].
 //!
-//! @design(planar_mom)
+//! @design(solver/planar_mom)
 
 mod current;
 mod fft;

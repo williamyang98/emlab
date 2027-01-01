@@ -5,7 +5,7 @@
 //! that happens again after some whole periods, seen from the other side: the hatch between the ports is then the same
 //! from both ends, which [`symmetric_section`](rf_math::TwoPortNetworkResult::as_symmetric_section) needs.
 //!
-//! @design(line_solvers)
+//! @design(solver/transmission_line#hatched-planes-in-3d)
 
 use design_preview::HoleGrid;
 use ec_fdtd_3d::{ContinuousScene, Material, Shape, scene::Profile2d};

@@ -2,6 +2,8 @@
 //!
 //! A pattern of potential on one sheet draws a pattern of charge onto that sheet and the next ones: [`Admittance`].
 //! It is that of the material per `ε0`. Solid planes are at 0 and have no unknowns.
+//!
+//! @design(solver/planar_mom#from-charge-to-voltage)
 
 /// A flat layer: its thickness (metres) and relative permittivity.
 pub(crate) type Slab = (f64, f64);

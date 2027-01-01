@@ -3,6 +3,8 @@
 //! The network alone only knows voltages within a piece of connected copper. So it is solved once with the currents that are
 //! given, and once with 1 A through each port with a voltage. How much of each of those there is, and how far each piece is
 //! above 0 V, are then the few unknowns of a small dense system.
+//!
+//! @design(solver/electrothermal_25d#ports-with-a-voltage)
 
 use std::collections::BTreeMap;
 

@@ -1,7 +1,7 @@
 //! Pure-CPU result structures and frequency-domain extraction (`Z0(f)`, `Z_diff(f)`, `Z_comm(f)`,
 //! `eps_eff(f)`, coupling `k`, modal skew, and 2-port S-parameters) for `transmission_line_3d`.
 //!
-//! @design(line_solvers)
+//! @design(solver/transmission_line)
 
 use ec_fdtd_3d::MeshSummary;
 use rf_math::{

@@ -5,7 +5,7 @@
 //! - **Side Axisymmetric (R–Z)**: Cylindrical slice of the full stackup (pads, antipads, NFPs,
 //!   backdrills, stubs, coplanar pour, and equivalent return boundary).
 //!
-//! Design overview: @design(via_25d_solver).
+//! Design overview: @design(solver/via_25d#what-is-solved-and-what-is-reused).
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Meshed2d,

@@ -1,7 +1,7 @@
 //! [`TraceAnalysis`] solves a [`TracePlan`] at once or bit by bit, and [`TraceProfileResults`] is what comes out: the
 //! impedance along the path, its vias, and what a pulse sees of it.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#running-it)
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 

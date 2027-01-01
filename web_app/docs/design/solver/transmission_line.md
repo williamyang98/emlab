@@ -3,7 +3,7 @@
 What `engine/transmission_line_2d` and `engine/transmission_line_3d` give for the same line, and why 3D measures it the way it
 does. Both take a `LineConfig` from `engine/line_design`, which knows the shape and what is valid, and solves nothing.
 
-How far they are from formulas and measurements is in [Lines and Pairs](../validation/lines).
+How far they are from formulas and measurements is in [Lines and Pairs](../../validation/lines).
 
 ## What each solver gives
 

@@ -3,7 +3,7 @@
 //! Finds the way between two ends of a net in the graph of its copper, as an ordered path of alternating [`TracePathItem::Span`]s and
 //! [`TracePathItem::ViaJump`]s from start to end.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#find-the-path)
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

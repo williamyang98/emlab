@@ -1,4 +1,4 @@
-//! Runs the via optimiser of `via_design` on 3D FDTD: @design(via_tuning).
+//! Runs the via optimiser of `via_design` on 3D FDTD: @design(analysis/via_tuning#in-2-5d-and-in-3d).
 
 use gpu_common::GpuContext;
 use via_design::{ViaConfig, ViaOptimiseSpec, ViaOptimiseStatus, ViaOptimiser};

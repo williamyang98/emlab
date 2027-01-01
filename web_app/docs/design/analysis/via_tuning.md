@@ -4,8 +4,8 @@ How the sizes of a via change what a signal sees, and how to find the ones that 
 optimiser in `engine/via_design/src/optimiser.rs`. Both do the same. They look at where the TDR curve is off, and change
 the sizes that show there.
 
-The [2.5D solver](./via_25d_solver) explains how the numbers are calculated.
-Code that this page describes carries `@design(via_tuning)`.
+The [2.5D solver](../solver/via_25d) explains how the numbers are calculated.
+Code that this page describes carries `@design(analysis/via_tuning)`.
 
 ## The goal
 
@@ -171,7 +171,7 @@ and where it shows in the TDR.
 
 **With a script**, `measure_effects` in `engine/via_25d/src/effects.rs` makes the table of the sizes for any via, in one
 or two seconds. It also says which part of the circuit each size moves, and how much of the change is due to that part.
-[In Python](../python/designs.md#tuning-a-via-by-hand) there is an example that prints this, and one that tunes a via
+[In Python](../../python/designs.md#tuning-a-via-by-hand) there is an example that prints this, and one that tunes a via
 with it.
 
 ### Does 3D agree?
@@ -350,9 +350,9 @@ instead of FDTD.
 
 | Caller | Used by |
 | --- | --- |
-| `via_25d::optimise_via_25d` and `via_3d::optimise_via_fdtd` run to the end | Rust tests, and [`em_lab.via_25d.optimise`](../python/designs.md#matching-a-via) |
-| `engine/em_lab_py/src/via_3d.rs` runs to the end or Ctrl-C, without the finer-mesh check | [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) |
-| `engine/page_via/src/optimiser.rs` runs a step per frame, after a warm start [in the background](./web_workers) | The Optimiser tab |
+| `via_25d::optimise_via_25d` and `via_3d::optimise_via_fdtd` run to the end | Rust tests, and [`em_lab.via_25d.optimise`](../../python/designs.md#matching-a-via) |
+| `engine/em_lab_py/src/via_3d.rs` runs to the end or Ctrl-C, without the finer-mesh check | [`em_lab.via_3d.optimise`](../../python/designs.md#matching-a-via) |
+| `engine/page_via/src/optimiser.rs` runs a step per frame, after a warm start [in the background](../web_workers) | The Optimiser tab |
 | `Optimiser25d::start_one` tunes one size in 2.5D | The 🔍 buttons in the Calculator |
 
 ### Kinds of via

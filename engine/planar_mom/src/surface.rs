@@ -11,6 +11,8 @@
 //! integral of its square with the logarithm, without an end. Copper with a thickness ends it. The result up to a
 //! rectangular edge, with its side, is that of the sheet up to a small part of the thickness before its edge. How strong
 //! the field is there follows from the capacitance or the inductance with the edges moved.
+//!
+//! @design(solver/planar_mom#the-thickness-of-the-copper)
 
 use std::f64::consts::{FRAC_1_PI, FRAC_1_SQRT_2, PI, SQRT_2};
 

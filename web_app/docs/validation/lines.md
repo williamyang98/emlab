@@ -64,7 +64,7 @@ The limit is 2 % for all of them. Three things matter for how close they are:
 ## Hatched planes
 
 There is no formula for them. But our two solvers work in very different ways: 3D cuts the openings into the plane, and 2D
-[solves a period from above](../design/planar_mom). Two papers have numbers from [others](#against-what-others-published).
+[solves a period from above](../design/solver/planar_mom). Two papers have numbers from [others](#against-what-others-published).
 
 **2D and 3D agree within 1 % for single traces.** This microstrip is 0.34 mm wide and 0.2 mm above its plane, with cells of
 0.025 mm in 3D:
@@ -80,13 +80,13 @@ There is no formula for them. But our two solvers work in very different ways: 3
 
 - **The second and third hatch have the same share of copper**, 44 %, but not the same impedance.
 - **The copper is 35 µm thick**, and what a hatch changes depends on that. The planar solver has flat sheets, and
-  [corrects them for the thickness](../design/planar_mom#the-thickness-of-the-copper).
+  [corrects them for the thickness](../design/solver/planar_mom#the-thickness-of-the-copper).
 - **More of 3D changes little.** For 0.2 and 0.6 mm, cells from 0.016 to 0.035 mm, more board and air around it, and ports
   further apart all change the result by less than 0.5 %.
 
 **With thin copper, pairs, guards and striplines agree too.** What a hatch adds to the impedance is within 1.2 % of 3D for 11 of
 15 lines and modes. The even mode of a microstrip pair is 2.6 % off, with and without guards, and a stripline with
-both planes hatched 1.9 %. All of them are in [Hatched Planes in 2D](../design/planar_mom#compared-with-3d), with the capacitance
+both planes hatched 1.9 %. All of them are in [Hatched Planes in 2D](../design/solver/planar_mom#compared-with-3d), with the capacitance
 and inductance apart. There 3D is the less certain one: between two planes, it reads up to 3 % higher if its ports measure from
 the hatched one instead of the solid one.
 
@@ -135,7 +135,7 @@ fields. The cells were made finer until about 0.3 % is left. This is what a hatc
 | [Flexible pair](#against-what-others-published), 15 µm on 25 µm, over bars | +37.5 % | +42.9 % | +37.9 % | +0.3 % | 2.1 % |
 | The same, over the openings | +52.2 % | +58.2 % | +55.3 % | +2.0 % | 2.1 % |
 
-"Flat copper" is the planar solver without its [correction](../design/planar_mom#the-thickness-of-the-copper). The capacitance and
+"Flat copper" is the planar solver without its [correction](../design/solver/planar_mom#the-thickness-of-the-copper). The capacitance and
 the inductance have limits of their own, from 0.5 to 3 %. The last line is the worst that we know: a first correction isn't quite
 enough for thick traces that are close to each other.
 
@@ -267,14 +267,14 @@ enough to measure. This is with 8 cells:
   its numbers to the round and the turned cable here. So these two are less of a test than the square one and the lines
   [below](#loss).
 
-The [2.5D via solver](../design/via_25d_solver) takes the loss of its traces from their cross-section in 2D:
+The [2.5D via solver](../design/solver/via_25d) takes the loss of its traces from their cross-section in 2D:
 
 | Line, with FR-4 as above | Compared with | Ours | Difference | Limit |
 | --- | --- | ---: | ---: | ---: |
 | Trace between two planes, at 1, 10 and 40 GHz | Exact | – | below 0.1 % | 0.1 % |
 | Microstrip, 0.35 mm wide: loss tangent of the line as a whole | 0.0178, from the usual formula | 0.0175 | −1.3 % | 3 % |
 
-The same solver takes the [loss of the copper](../design/via_25d_solver#loss-in-the-copper) from the field, as a number of squares per metre. Times the resistance of a square, it is that of the line:
+The same solver takes the [loss of the copper](../design/solver/via_25d#loss-in-the-copper) from the field, as a number of squares per metre. Times the resistance of a square, it is that of the line:
 
 | Line, with copper of 35 µm | Compared with | Ours | Difference | Limit |
 | --- | --- | ---: | ---: | ---: |

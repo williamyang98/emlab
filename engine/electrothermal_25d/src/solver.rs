@@ -1,4 +1,6 @@
 //! Current and temperature in turn, until they agree.
+//!
+//! @design(solver/electrothermal_25d#warm-copper)
 
 use std::collections::HashMap;
 

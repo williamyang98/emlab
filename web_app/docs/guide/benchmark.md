@@ -87,11 +87,11 @@ compare, and passes if both give the same result:
 
 ### Hatched planes
 
-Two scenarios are for the speed of the [planar solver](../design/planar_mom), and solve nothing else. Both need no GPU:
+Two scenarios are for the speed of the [planar solver](../design/solver/planar_mom), and solve nothing else. Both need no GPU:
 
 | scenario | what it solves |
 |---|---|
-| `line_hatched/thin_pair_guards` | a pair with guards on 50 µm of polyimide, the slowest line that we know. It is large enough to be [cut into several jobs](../design/planar_mom#on-several-workers) |
+| `line_hatched/thin_pair_guards` | a pair with guards on 50 µm of polyimide, the slowest line that we know. It is large enough to be [cut into several jobs](../design/solver/planar_mom#on-several-workers) |
 | `line_hatched/presets` | ten lines, most of which take a few milliseconds |
 
 ```sh

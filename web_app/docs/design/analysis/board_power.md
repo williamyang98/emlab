@@ -96,7 +96,7 @@ The documentation of the crate has a whole example.
 A barrel that is added to the scene of a board, such as one more via, is in the results too. Its `ViaResult::drill` is `None`, as the board
 has no hole for it.
 
-**From Python**, `em_lab.board_power` and `em_lab.electrothermal_25d` have the same steps, see [Power on a board](../python/power). There
+**From Python**, `em_lab.board_power` and `em_lab.electrothermal_25d` have the same steps, see [Power on a board](../../python/power). There
 `analyze` is called `solve`, and takes a changed scene or mesher.
 
 ## On the page
@@ -139,7 +139,7 @@ Beside them is whether the numbers can be trusted. What the supplies give has to
 heat has to be what goes to the air (`PowerResults::balance`). The solver stops when it is close enough, so a little is missing, but more than that
 means that the result is wrong.
 
-**The Solver panel** beside the board chooses [how the equations are solved](./electrothermal_25d#choosing-between-them). It is automatic, and says for the current and for the
+**The Solver panel** beside the board chooses [how the equations are solved](../solver/electrothermal_25d#choosing-between-them). It is automatic, and says for the current and for the
 heat which method the next result will use and why, such as `120,994 unknowns, at least 100,000`. After Calculate, it says what was used.
 The size to switch at can be changed, or one method chosen for both. A result is only outdated if something would be solved in another way.
 
@@ -184,7 +184,7 @@ println!("{nodes} nodes, {resistors} resistors, {:.0} % in narrow copper", 100.0
 
 ## How it is solved
 
-[2.5D Current and Heat](./electrothermal_25d) has the equations, the networks and the two ways to solve them. From a board, its scene gets:
+[2.5D Current and Heat](../solver/electrothermal_25d) has the equations, the networks and the two ways to solve them. From a board, its scene gets:
 
 - **A net on each layer** as a sheet, for the nets that have a port or are behind a part with a resistance. For the heat, the copper of all nets and the dielectric.
 - **A hole** as a barrel. `DrillHole::drill_diameter_m` is taken to be the outside of it, and its copper is 20 µm thick unless `plating_m` says otherwise. Plated
@@ -206,7 +206,7 @@ Warm copper resists more, so current and temperature are solved in turn. If that
   With 0.2 mm, the default, it was within 3 %.
 - **So does a trace close to a plane.** What it is warmer than a plane 0.2 to 0.5 mm away is up to 17 % off with cells of 0.2 mm, and 7 % with
   0.05 mm. The plane itself is much closer, and is most of the rise in a board without a fan.
-- **FR-4 differs.** The default of `dielectric_w_mk` is what IPC-2152 measured. [Other laminates](../validation/power#an-imported-board) make a trace
+- **FR-4 differs.** The default of `dielectric_w_mk` is what IPC-2152 measured. [Other laminates](../../validation/power#an-imported-board) make a trace
   without copper around it a fifth less warm.
 - **A load that heats the board keeps its heat.** `headroom` then only counts the vias, as the temperature doesn't follow the
   currents alone.
@@ -215,7 +215,7 @@ Warm copper resists more, so current and temperature are solved in turn. If that
 
 ## How close it is
 
-The solver is within 0.1 to 7 % of [formulas](./electrothermal_25d#how-close-it-is), for current and for heat. For boards:
+The solver is within 0.1 to 7 % of [formulas](../solver/electrothermal_25d#how-close-it-is), for current and for heat. For boards:
 
 | Compared with | Largest difference |
 | --- | --- |
@@ -225,4 +225,4 @@ The solver is within 0.1 to 7 % of [formulas](./electrothermal_25d#how-close-it-
 The power that goes in, the power lost in the copper and the heat that leaves to the air are the same to 0.1 %.
 
 How warm a trace gets is within 24 % of the charts of IPC-2152, which are measured, and 15 % up to a rise of 30 K. It is within 9 % of a 3D solver, or
-18 % for [boards with four layers](../validation/power#boards-with-four-layers). See [Validation](../validation/power).
+18 % for [boards with four layers](../../validation/power#boards-with-four-layers). See [Validation](../../validation/power).

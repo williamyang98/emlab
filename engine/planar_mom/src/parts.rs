@@ -15,7 +15,7 @@
 //! The parts are the same functions that [`PlanarLine::hatch_effect`] calls one after the other, so the result is the
 //! same.
 //!
-//! @design(planar_mom)
+//! @design(solver/planar_mom#on-several-workers)
 
 use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use serde::{Deserialize, Serialize};

@@ -1,6 +1,6 @@
 //! Solving a [`Via25dConfig`] on this thread ([`run_sync`]) or in the background ([`Via25dConfig::start`]).
 //!
-//! Design overview: @design(via_25d_solver), and @design(web_workers) for the jobs.
+//! Design overview: @design(solver/via_25d#running-it), and @design(web_workers) for the jobs.
 
 use std::f64::consts::PI;
 

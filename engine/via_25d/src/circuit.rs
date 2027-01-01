@@ -3,7 +3,7 @@
 //!
 //! [`ViaNetworkModel`] is what the solver calculates with. This is for whoever wants to look at it.
 //!
-//! @design(via_25d_solver)
+//! @design(solver/via_25d#looking-at-the-circuit)
 
 use serde::{Deserialize, Serialize};
 use via_design::{FeedEnd, ViaConfig};

@@ -1,6 +1,6 @@
 //! The 2.5D Workbench: the circuit of the via, the fields that its values come from, and how each was worked out.
 //!
-//! @design(via_25d_solver)
+//! @design(solver/via_25d#looking-at-the-circuit)
 
 use electrostatic_2d_ui::{Viewport2d, Workbench2dData};
 use pcb_stackup::LengthUnit;

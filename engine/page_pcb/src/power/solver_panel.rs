@@ -1,4 +1,6 @@
 //! The Solver panel of DC Power: which way to solve the equations, and which one it was or is going to be, and why.
+//!
+//! @design(solver/electrothermal_25d#choosing-between-them)
 
 use board_power::{Method, MethodChoice, SolvedBy, Unknowns};
 use egui::DragValue;

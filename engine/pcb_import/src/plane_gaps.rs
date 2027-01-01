@@ -18,7 +18,7 @@
 //! Part of the first two errors was that of the 3D simulation, which read up to 4 ohms too low then: its grid had no
 //! lines at the far ends of a gap.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#cross-a-gap)
 
 use serde::{Deserialize, Serialize};
 use std::{

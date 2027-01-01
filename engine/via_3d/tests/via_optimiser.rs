@@ -1,5 +1,5 @@
 //! Slow end-to-end tests of the via optimiser on 3D FDTD, one per kind of via in
-//! @design(via_tuning). `gpu_optimiser_matches_the_single_ended_preset_on_fdtd` in
+//! @design(analysis/via_tuning#tests). `gpu_optimiser_matches_the_single_ended_preset_on_fdtd` in
 //! `via_pipeline.rs` is the quick one beside them, and the unit tests in `optimiser.rs` cover the
 //! rules without a GPU.
 //!

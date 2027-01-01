@@ -60,7 +60,7 @@ Each preset, with cells of 0.1 mm in 3D. All are FR-4 with a loss tangent of 0.0
 | 4-layer, top to inner, differential | 2.64 Ω | −1.20 dB | −1.23 dB |
 | 2-layer, through-hole (no planes) | **6.67 Ω** | −5.39 dB | −7.75 dB |
 
-The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
+The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/solver/via_25d#how-far-to-trust-it) says why, and which of them the app warns about.
 
 **Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.32 Ω in 2.5D and by 2.02 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
 
@@ -88,7 +88,7 @@ $|S_{21}|$. The solvers already differ a little without it, so only the differen
 | 6-layer, stripline to stripline (traces inside) | 10 GHz | 0.600 dB | 0.599 dB | +0.2 % | 6 % |
 | | 20 GHz | 1.368 dB | 1.318 dB | +3.8 % | 6 % |
 
-Most of it is lost in the 14 mm of traces, not in the via. The [leak between the planes](../design/via_25d_solver) has
+Most of it is lost in the 14 mm of traces, not in the via. The [leak between the planes](../design/solver/via_25d) has
 no loss in 2.5D. That can stay: the via between striplines, which passes the most planes, doesn't lose too little.
 
 ### Loss of the copper {#loss-of-the-copper}
@@ -129,7 +129,7 @@ The preset "4-layer, through-hole, differential" with other antipads on both pla
 | 1.2 mm | 89.7 Ω | 90.7 Ω | −1.0 Ω |
 | 1.4 mm | 90.8 Ω | 92.3 Ω | −1.5 Ω |
 
-2.5D shows less of a wide antipad than 3D. That the antipads merge isn't the reason: [it adds capacitance](../design/via_25d_solver#the-other-via-of-a-pair), which would lower the impedance in 3D. The reason isn't known yet.
+2.5D shows less of a wide antipad than 3D. That the antipads merge isn't the reason: [it adds capacitance](../design/solver/via_25d#the-other-via-of-a-pair), which would lower the impedance in 3D. The reason isn't known yet.
 
 ### The limits of the tests
 

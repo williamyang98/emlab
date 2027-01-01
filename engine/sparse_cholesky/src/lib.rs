@@ -1,7 +1,7 @@
 //! The sparse Cholesky factorisation of a matrix, for solvers that solve with the same one many times, or with others
 //! that have their entries at the same places.
 //!
-//! @design(electrothermal_25d)
+//! @design(solver/electrothermal_25d#direct)
 
 mod grid_order;
 

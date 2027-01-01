@@ -1,6 +1,6 @@
 //! What is connected to what on one net: its traces, pads and vias as a graph.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#find-the-path)
 
 use std::{
     cmp::Reverse,

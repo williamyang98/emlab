@@ -1,7 +1,7 @@
 //! What is written on the board in 2D and in 3D: the ports, the names of pins, and the impedance of each section.
 //! None of them covers another, as long as there is room.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance)
 
 use std::sync::Arc;
 

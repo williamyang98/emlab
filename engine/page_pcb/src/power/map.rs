@@ -1,7 +1,7 @@
 //! What DC Power adds to the board: a map of the voltage, the current or the temperature on each layer, how much
 //! the vias carry, and where the current goes in and out.
 //!
-//! @design(board_power)
+//! @design(analysis/board_power#on-the-page)
 
 use std::{
     cell::RefCell,

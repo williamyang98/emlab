@@ -1,7 +1,7 @@
 //! The `Optimiser` tab, the same for both solvers: the parameters to tune, run control, the progress through every
 //! stage, the original-against-best summary, and the TDR, S-parameter and score graphs of the [`OptimiserRuns`] of
 //! the solver that is chosen. The design only changes when a result is applied.
-//! The optimiser itself: @design(via_tuning).
+//! The optimiser itself: @design(analysis/via_tuning#the-optimiser).
 
 use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
@@ -198,7 +198,7 @@ fn stage_description(
     }
 }
 
-/// Where in the TDR curve `param` shows most. The guide says the same, and why: @design(via_tuning).
+/// Where in the TDR curve `param` shows most. The guide says the same, and why: @design(analysis/via_tuning#where-a-part-shows).
 fn mostly_affects(param: ViaSearchParam) -> &'static str {
     match param {
         ViaSearchParam::TraceWidth(end) | ViaSearchParam::TraceGap(end) => match end {

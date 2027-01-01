@@ -1,4 +1,6 @@
 //! The potentials from what flows in.
+//!
+//! @design(solver/electrothermal_25d#the-matrix)
 
 use faer::{
     Mat,

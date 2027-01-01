@@ -10,6 +10,8 @@
 //!
 //! The sides of etched copper are slanted. The grid lines through the two ends of such a side move with its corners,
 //! and those between them in proportion. The side goes there too, so its place between the nodes stays the same.
+//!
+//! @design(solver/via_25d#loss-in-the-copper)
 
 use crate::{DiscreteScene2d, NetId};
 

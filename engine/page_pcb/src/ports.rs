@@ -1,7 +1,7 @@
 //! Where the impedance profile starts and ends: the pins that are its ports, picked by a click on the board or
 //! from a list.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#find-the-path)
 
 use egui::{Painter, Pos2};
 

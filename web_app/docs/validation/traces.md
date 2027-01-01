@@ -1,6 +1,6 @@
 # Traces on imported boards
 
-The impedance along a trace comes from many 2D cuts, with a 2.5D via wherever it changes layers: see [2.5D trace impedance](../design/trace_impedance). It is compared with a 3D simulation of the same copper, and with one measurement.
+The impedance along a trace comes from many 2D cuts, with a 2.5D via wherever it changes layers: see [2.5D trace impedance](../design/analysis/trace_impedance). It is compared with a 3D simulation of the same copper, and with one measurement.
 
 ## Against 3D
 

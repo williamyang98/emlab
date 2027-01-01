@@ -1,7 +1,7 @@
 //! The Results tab of DC Power: all tables with more room than below the board, a chart of each, and whether the power and the
 //! heat add up.
 //!
-//! @design(board_power)
+//! @design(analysis/board_power#on-the-page)
 
 use board_power::{PortResult, PowerBalance};
 use egui_plot::{Bar, BarChart, Legend, Plot};

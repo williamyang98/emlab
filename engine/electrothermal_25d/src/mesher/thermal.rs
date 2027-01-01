@@ -1,4 +1,6 @@
 //! Where the heat goes: along the copper and dielectric of each sheet, through the stack and its barrels, and to the air.
+//!
+//! @design(solver/electrothermal_25d#from-shapes-to-resistors)
 
 use std::collections::HashMap;
 

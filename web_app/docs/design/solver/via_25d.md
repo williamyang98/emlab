@@ -126,17 +126,17 @@ On the left is the via, and on the right the circuit that the solver makes of it
 <line x1="336" y1="288.0" x2="408" y2="288.0" style="stroke:var(--vp-c-text-2)" stroke-width="1" stroke-dasharray="2 5" opacity="0.5"/>
 <line x1="336" y1="366.0" x2="408" y2="366.0" style="stroke:var(--vp-c-text-2)" stroke-width="1" stroke-dasharray="2 5" opacity="0.5"/>
 <line x1="336" y1="434.0" x2="408" y2="434.0" style="stroke:var(--vp-c-text-2)" stroke-width="1" stroke-dasharray="2 5" opacity="0.5"/>
-<a href="#_1-arrive-on-the-trace" style="text-decoration:none" aria-label="1. Arrive on the trace"><title>1. Arrive on the trace</title><circle cx="118" cy="42" r="11" style="fill:var(--vp-c-brand-1)"/><text x="118" y="46" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">1</text></a>
-<a href="#_2-turn-into-the-via" style="text-decoration:none" aria-label="2. Turn into the via"><title>2. Turn into the via</title><circle cx="193" cy="34" r="11" style="fill:var(--vp-c-brand-1)"/><text x="193" y="38" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">2</text></a>
-<a href="#_3-go-down-the-barrel" style="text-decoration:none" aria-label="3. Go down the barrel"><title>3. Go down the barrel</title><circle cx="239" cy="103" r="11" style="fill:var(--vp-c-brand-1)"/><text x="239" y="107" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">3</text></a>
-<a href="#_4-pass-a-plane" style="text-decoration:none" aria-label="4. Pass a plane"><title>4. Pass a plane</title><circle cx="285" cy="124" r="11" style="fill:var(--vp-c-brand-1)"/><text x="285" y="128" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">4</text></a>
-<a href="#_5-leave-past-the-stub" style="text-decoration:none" aria-label="5. Leave, past the stub"><title>5. Leave, past the stub</title><circle cx="239" cy="327" r="11" style="fill:var(--vp-c-brand-1)"/><text x="239" y="331" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">5</text></a>
-<a href="#_1-arrive-on-the-trace" style="text-decoration:none" aria-label="1. Arrive on the trace"><title>1. Arrive on the trace</title><circle cx="508" cy="38" r="11" style="fill:var(--vp-c-brand-1)"/><text x="508" y="42" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">1</text></a>
-<a href="#_2-turn-into-the-via" style="text-decoration:none" aria-label="2. Turn into the via"><title>2. Turn into the via</title><circle cx="570" cy="38" r="11" style="fill:var(--vp-c-brand-1)"/><text x="570" y="42" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">2</text></a>
-<a href="#_3-go-down-the-barrel" style="text-decoration:none" aria-label="3. Go down the barrel"><title>3. Go down the barrel</title><circle cx="544" cy="117" r="11" style="fill:var(--vp-c-brand-1)"/><text x="544" y="121" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">3</text></a>
-<a href="#_4-pass-a-plane" style="text-decoration:none" aria-label="4. Pass a plane"><title>4. Pass a plane</title><circle cx="438" cy="142.0" r="11" style="fill:var(--vp-c-brand-1)"/><text x="438" y="146.0" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">4</text></a>
-<a href="#_5-leave-past-the-stub" style="text-decoration:none" aria-label="5. Leave, past the stub"><title>5. Leave, past the stub</title><circle cx="544" cy="327" r="11" style="fill:var(--vp-c-brand-1)"/><text x="544" y="331" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">5</text></a>
-<a href="#_6-join-it-all" style="text-decoration:none" aria-label="6. Join it all"><title>6. Join it all</title><circle cx="658" cy="13" r="11" style="fill:var(--vp-c-brand-1)"/><text x="658" y="17" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">6</text></a>
+<a href="#arrive-on-the-trace" style="text-decoration:none" aria-label="1. Arrive on the trace"><title>1. Arrive on the trace</title><circle cx="118" cy="42" r="11" style="fill:var(--vp-c-brand-1)"/><text x="118" y="46" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">1</text></a>
+<a href="#turn-into-the-via" style="text-decoration:none" aria-label="2. Turn into the via"><title>2. Turn into the via</title><circle cx="193" cy="34" r="11" style="fill:var(--vp-c-brand-1)"/><text x="193" y="38" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">2</text></a>
+<a href="#go-down-the-barrel" style="text-decoration:none" aria-label="3. Go down the barrel"><title>3. Go down the barrel</title><circle cx="239" cy="103" r="11" style="fill:var(--vp-c-brand-1)"/><text x="239" y="107" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">3</text></a>
+<a href="#pass-a-plane" style="text-decoration:none" aria-label="4. Pass a plane"><title>4. Pass a plane</title><circle cx="285" cy="124" r="11" style="fill:var(--vp-c-brand-1)"/><text x="285" y="128" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">4</text></a>
+<a href="#leave-past-the-stub" style="text-decoration:none" aria-label="5. Leave, past the stub"><title>5. Leave, past the stub</title><circle cx="239" cy="327" r="11" style="fill:var(--vp-c-brand-1)"/><text x="239" y="331" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">5</text></a>
+<a href="#arrive-on-the-trace" style="text-decoration:none" aria-label="1. Arrive on the trace"><title>1. Arrive on the trace</title><circle cx="508" cy="38" r="11" style="fill:var(--vp-c-brand-1)"/><text x="508" y="42" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">1</text></a>
+<a href="#turn-into-the-via" style="text-decoration:none" aria-label="2. Turn into the via"><title>2. Turn into the via</title><circle cx="570" cy="38" r="11" style="fill:var(--vp-c-brand-1)"/><text x="570" y="42" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">2</text></a>
+<a href="#go-down-the-barrel" style="text-decoration:none" aria-label="3. Go down the barrel"><title>3. Go down the barrel</title><circle cx="544" cy="117" r="11" style="fill:var(--vp-c-brand-1)"/><text x="544" y="121" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">3</text></a>
+<a href="#pass-a-plane" style="text-decoration:none" aria-label="4. Pass a plane"><title>4. Pass a plane</title><circle cx="438" cy="142.0" r="11" style="fill:var(--vp-c-brand-1)"/><text x="438" y="146.0" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">4</text></a>
+<a href="#leave-past-the-stub" style="text-decoration:none" aria-label="5. Leave, past the stub"><title>5. Leave, past the stub</title><circle cx="544" cy="327" r="11" style="fill:var(--vp-c-brand-1)"/><text x="544" y="331" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">5</text></a>
+<a href="#join-it-all" style="text-decoration:none" aria-label="6. Join it all"><title>6. Join it all</title><circle cx="658" cy="13" r="11" style="fill:var(--vp-c-brand-1)"/><text x="658" y="17" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">6</text></a>
 <rect x="80" y="468" width="12" height="12" fill="#3b82f6" rx="2"/>
 <text x="98" y="478" style="fill:var(--vp-c-text-2)">trace solve</text>
 <rect x="198" y="468" width="12" height="12" fill="#d6409f" rx="2"/>
@@ -150,12 +150,12 @@ On the left is the via, and on the right the circuit that the solver makes of it
 
 | Stop | Becomes | Comes from | Here |
 | --- | --- | --- | --- |
-| [1. Arrive on the trace](#_1-arrive-on-the-trace) | A line | Trace solve | 50.0 Ω |
-| [2. Turn into the via](#_2-turn-into-the-via) | A capacitance and an inductance | Side solve, and a formula | 49.3 fF, 15 pH |
-| [3. Go down the barrel](#_3-go-down-the-barrel) | A short line for each dielectric | Core solve | 71 Ω |
-| [4. Pass a plane](#_4-pass-a-plane) | A capacitance | Side solve, the same one | 2.8 fF |
-| [5. Leave, past the stub](#_5-leave-past-the-stub) | A branch with an open end | Core and side solve, nothing new | A notch at 16 GHz |
-| [6. Join it all](#_6-join-it-all) | S-parameters and TDR | All of the above | 28.9 Ω at the lowest |
+| [1. Arrive on the trace](#arrive-on-the-trace) | A line | Trace solve | 50.0 Ω |
+| [2. Turn into the via](#turn-into-the-via) | A capacitance and an inductance | Side solve, and a formula | 49.3 fF, 15 pH |
+| [3. Go down the barrel](#go-down-the-barrel) | A short line for each dielectric | Core solve | 71 Ω |
+| [4. Pass a plane](#pass-a-plane) | A capacitance | Side solve, the same one | 2.8 fF |
+| [5. Leave, past the stub](#leave-past-the-stub) | A branch with an open end | Core and side solve, nothing new | A notch at 16 GHz |
+| [6. Join it all](#join-it-all) | S-parameters and TDR | All of the above | 28.9 Ω at the lowest |
 
 ## What is solved, and what is reused
 
@@ -170,7 +170,7 @@ The fifteen parts of this circuit come from four field solves and one formula. A
 
 A pair with [a slot round both vias](#a-slot-round-both-vias) needs a few more: they find the round antipad that acts like the slot. The app also shows the slot from above, as the Antipad view.
 
-## 1. Arrive on the trace
+## 1. Arrive on the trace {#arrive-on-the-trace}
 
 The trace is a line with the impedance and the speed that a cut across it gives. The trace on the other side is the same, with its own cut.
 
@@ -182,7 +182,7 @@ The trace is a line with the impedance and the speed that a cut across it gives.
 
 **In the code:** `solve_feed_2d` in `engine/via_design/src/feed2d.rs`, and `FeedSegment` in `cascade.rs`.
 
-## 2. Turn into the via
+## 2. Turn into the via {#turn-into-the-via}
 
 The pad is wide and close to the plane below it, which makes it a **capacitance** to ground. It comes from the [side solve](#how-one-side-solve-gives-every-capacitance).
 
@@ -200,7 +200,7 @@ $$
 
 **In the code:** `BendInductance` in `cascade.rs`.
 
-## 3. Go down the barrel
+## 3. Go down the barrel {#go-down-the-barrel}
 
 Between two copper layers, the barrel and the return vias around it are like a cable. The core solve looks at them from above and gives the impedance $Z_{\text{core}}$ in one dielectric. For any other dielectric $\varepsilon_r$, it only has to be scaled:
 
@@ -246,7 +246,7 @@ What is left goes to zero at low frequencies, and its resistance is never negati
 
 **In the code:** `mesh_top_core` in `slices.rs`, `make_barrel_el` in `cascade.rs`, and `parallel_plate.rs`.
 
-## 4. Pass a plane
+## 4. Pass a plane {#pass-a-plane}
 
 The barrel goes through a hole in the plane, the antipad. The edge of the plane is closer to the barrel than the return vias are, and pulls some extra field to it. That is another **capacitance**, from the same side solve as the pads.
 
@@ -283,7 +283,7 @@ Inside a plane that is right as long as there is copper between the two antipads
 | 1.2 mm | 177 pF/m | 181 pF/m | +2 % |
 | 1.4 mm | 159 pF/m | 168 pF/m | +6 % |
 
-Above and below the plane the two vias do see each other, and there is only the average for that. [Vias](../validation/vias#wide-antipads-of-a-pair) compares the result with 3D.
+Above and below the plane the two vias do see each other, and there is only the average for that. [Vias](../../validation/vias#wide-antipads-of-a-pair) compares the result with 3D.
 
 ### A slot round both vias
 
@@ -301,7 +301,7 @@ The view from above takes the plane for endlessly thick, so its capacitance can'
 | 0.9 mm | 0.96 mm | 0.96 mm |
 | 1.0 mm | 1.05 mm | 1.05 mm |
 
-The slot then does a little less than in 3D, and only half as much if the vias are 1.4 mm apart. So does a larger round antipad there. [Vias](../validation/vias) has the numbers.
+The slot then does a little less than in 3D, and only half as much if the vias are 1.4 mm apart. So does a larger round antipad there. [Vias](../../validation/vias) has the numbers.
 
 **In the code:** `with_round_antipads` in `slices.rs`.
 
@@ -340,7 +340,7 @@ $$
 - That calculation needs a signal that goes through at least two planes. Here it goes through one, so $r_{\text{cyl}}$ is simply the radius of the ring of return vias, 1 mm.
 - The cylinder always stays outside the pads, and outside the antipads of the planes. A pour that starts further out than the cylinder is hidden behind it.
 
-## 5. Leave, past the stub
+## 5. Leave, past the stub {#leave-past-the-stub}
 
 The signal leaves on the inner layer, but the barrel goes on to the bottom of the board. That stub is a branch with an open end, made of the same parts as before: pieces of barrel from the **core solve** and capacitances from the **side solve**. Nothing new is solved for it.
 
@@ -361,7 +361,7 @@ Where the stub is a quarter of a wavelength long, it shorts the signal.
 
 **In the code:** `StubCascade` in `cascade.rs`.
 
-## 6. Join it all
+## 6. Join it all {#join-it-all}
 
 Each part is now a small matrix (ABCD). There are only three kinds:
 
@@ -387,13 +387,13 @@ $$
 
 **Good to know**
 - The pulse is the same as in the 3D solver, and the results have the same types. The two can be laid over each other.
-- `via_only_abcd` leaves out the traces. The [2.5D trace impedance](./trace_impedance) puts it in the middle of a longer trace.
+- `via_only_abcd` leaves out the traces. The [2.5D trace impedance](../analysis/trace_impedance) puts it in the middle of a longer trace.
 
 **In the code:** `ViaNetworkModel` and `PulseResponse` in `cascade.rs`.
 
 ## Loss in the dielectric
 
-The FR-4 of this via has a loss tangent of 0.02. The solver works one frequency at a time, so with loss each part only gets a complex value. $s(f)$ is [the material](../derivations/3d_ec_fdtd#dielectric-loss), the same one as in 3D:
+The FR-4 of this via has a loss tangent of 0.02. The solver works one frequency at a time, so with loss each part only gets a complex value. $s(f)$ is [the material](../../derivations/3d_ec_fdtd#dielectric-loss), the same one as in 3D:
 
 | Part | With loss |
 | --- | --- |
@@ -402,7 +402,7 @@ The FR-4 of this via has a loss tangent of 0.02. The solver works one frequency 
 | Pad and edge of a plane | $C$ gets $C_{\text{loss}} \cdot s$ on top |
 | Stub | Made of the parts above |
 | Bend | None: it is an inductance |
-| Leak between the planes | None. The return vias are about 1 mm away, too close for much loss. 3D [agrees](../validation/vias#loss-of-the-dielectric) |
+| Leak between the planes | None. The return vias are about 1 mm away, too close for much loss. 3D [agrees](../../validation/vias#loss-of-the-dielectric) |
 
 **What a trace or pad has as a whole** is how much its capacitance grows with the $\varepsilon_r$ of each dielectric around it, times the loss tangent of that dielectric. That is right for any mix of dielectrics, solder mask and air. The solved fields already have the answer, so nothing is solved a second time:
 
@@ -438,10 +438,10 @@ A trace then has a series impedance per metre, on top of its inductance. It is t
 **Good to know**
 - **Only the traces have it.** The barrel, pads and planes are short and wide. The barrel of a 1.6 mm board has about 0.07 Ω at 20 GHz, which is 0.006 dB.
 - **It holds above about 50 MHz**, where the skin is much thinner than the copper. Copper without thickness has no loss.
-- **In 3D, all copper has it**, also the barrel, pads and planes, with the conductivity of the layer of the entry trace. It [loses about as much](../validation/vias#loss-of-the-copper), and makes a run take 5 to 30 % longer. Copper without thickness has a loss there too.
+- **In 3D, all copper has it**, also the barrel, pads and planes, with the conductivity of the layer of the entry trace. It [loses about as much](../../validation/vias#loss-of-the-copper), and makes a run take 5 to 30 % longer. Copper without thickness has a loss there too.
 - The resistance also lifts the TDR along a trace: by about 0.6 Ω for a pair of 100 Ω.
 
-**In the code:** `rf_math::copper` for the surface, `copper_loss.rs` in `engine/electrostatic_2d/src/` for the squares, and `TraceCopper` in `cascade.rs`. The [Transmission Line page](../validation/lines#loss) and Python work out the dB/m of a line from the same squares, with `rf_math::LineLoss`.
+**In the code:** `rf_math::copper` for the surface, `copper_loss.rs` in `engine/electrostatic_2d/src/` for the squares, and `TraceCopper` in `cascade.rs`. The [Transmission Line page](../../validation/lines#loss) and Python work out the dB/m of a line from the same squares, with `rf_math::LineLoss`.
 
 ## Looking at the circuit
 
@@ -453,27 +453,27 @@ is, its value, its layer, and which field that comes from. With that go the numb
 the charge and the plain barrel from stop 4, with the heights that it was counted over, and the stub has its own parts
 inside.
 
-The page for [imported boards](./trace_impedance) shows these parts, and Python has them as
-[`results.circuit`](../python/designs.md#the-circuit-of-a-via).
+The page for [imported boards](../analysis/trace_impedance) shows these parts, and Python has them as
+[`results.circuit`](../../python/designs.md#the-circuit-of-a-via).
 
-Which size of the via moves which part, and where that shows in the TDR, is in [Tuning a Via](./via_tuning).
+Which size of the via moves which part, and where that shows in the TDR, is in [Tuning a Via](../analysis/via_tuning).
 
 ## Running it
 
 `run_sync` solves everything on one thread, for tests and Python. This via takes 0.06 s, once its traces are kept.
 
-The app uses `Via25dConfig::start`, which gives the same results from [jobs in the background](./web_workers): the core and the side at the same time, with the picture of a slot if there is one, and the traces that aren't kept. If the width of a trace is still to be found for a target impedance, the cuts wait for it, because return vias keep clear of the traces. A via of an [imported trace](./trace_impedance) has its widths from the board, so nothing waits.
+The app uses `Via25dConfig::start`, which gives the same results from [jobs in the background](../web_workers): the core and the side at the same time, with the picture of a slot if there is one, and the traces that aren't kept. If the width of a trace is still to be found for a target impedance, the cuts wait for it, because return vias keep clear of the traces. A via of an [imported trace](../analysis/trace_impedance) has its widths from the board, so nothing waits.
 
-That is fast enough to try many designs. The [via optimiser](./via_tuning#the-optimiser) needs 1–2 seconds in 2.5D to bring the TDR curve as close to the target as it gets. In 3D it starts from such a fit.
+That is fast enough to try many designs. The [via optimiser](../analysis/via_tuning#the-optimiser) needs 1–2 seconds in 2.5D to bring the TDR curve as close to the target as it gets. In 3D it starts from such a fit.
 
 ## How far to trust it
 
-Over most vias, its TDR curve is within 1.1 to 2.6 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 7 to 46 s. [Vias](../validation/vias) has the numbers for each preset.
+Over most vias, its TDR curve is within 1.1 to 2.6 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 7 to 46 s. [Vias](../../validation/vias) has the numbers for each preset.
 
 The app shows a caveat for the first three of these:
 
 - **No ground planes inside the board.** The return current goes through the pour and the return vias, which a cut can't show. A single via on a 2-layer board can be off by 7 Ω.
 - **Two return vias or fewer.** The leak is worked out for planes that never end. The edges of the board and the fence of vias around it would reflect some of it, so the loss is too high on boards with a fence.
 - **Above the cutoff of the core** (`core_cutoff_hz`). Other waves between the planes take over there.
-- **The delay is too long.** The trace goes to the middle of the via, and the pad has its full capacitance on top. So the stretch over the pad counts twice. The inductance is up to 40 % and the capacitance up to 63 % too high, against [someone else's 3D solver](../validation/vias#the-whole-via-someone-else-s-3d). The impedance is still within 9 %, unless the holes in the planes are much wider than the pads.
+- **The delay is too long.** The trace goes to the middle of the via, and the pad has its full capacitance on top. So the stretch over the pad counts twice. The inductance is up to 40 % and the capacitance up to 63 % too high, against [someone else's 3D solver](../../validation/vias#the-whole-via-someone-else-s-3d). The impedance is still within 9 %, unless the holes in the planes are much wider than the pads.
 - **No loss in the copper of the barrel, pads and planes**, only in [that of the traces](#loss-in-the-copper).

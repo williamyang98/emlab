@@ -60,27 +60,27 @@ The trace is `SIG1` of the built-in demo board: 22.5 mm long, meant to be 50 Ω,
 <polyline points="424.4,238.0 472.8,238.0" fill="none" stroke="#d6409f" stroke-width="2" stroke-dasharray="6 4"/>
 <polyline points="472.8,234.4 700.0,234.4" fill="none" stroke="#22a35a" stroke-width="2" stroke-dasharray="6 4"/>
 <polyline points="60.5,234.2 64.6,233.8 68.8,233.5 73.0,233.0 77.2,232.5 81.3,231.9 85.5,231.2 89.7,230.3 93.9,229.4 98.0,228.2 102.2,227.0 106.4,225.5 110.6,223.9 114.7,222.1 118.9,220.1 123.1,218.0 127.2,215.6 131.4,213.1 135.6,210.4 139.8,207.6 143.9,204.7 147.9,201.7 151.6,198.7 155.2,195.8 158.9,193.0 162.6,190.3 166.3,187.8 169.9,185.6 173.6,183.8 177.3,182.3 181.0,181.3 184.6,180.8 188.3,180.7 192.0,181.1 195.7,181.9 199.3,183.1 202.9,184.6 207.1,186.5 211.3,188.6 215.4,190.9 219.6,193.3 223.8,195.8 228.0,198.3 232.1,200.8 236.3,203.2 240.5,205.6 244.7,207.8 248.8,210.0 253.0,212.0 257.2,213.9 261.4,215.7 265.5,217.3 269.7,218.8 273.9,220.1 278.1,221.4 282.2,222.5 286.4,223.6 290.6,224.5 294.7,225.4 298.9,226.2 303.1,226.9 307.3,227.6 311.4,228.2 315.6,228.8 319.8,229.4 324.0,229.8 328.1,230.3 332.3,230.7 336.5,231.1 340.7,231.5 344.8,231.9 349.0,232.2 353.2,232.5 357.4,232.8 361.5,233.0 365.7,233.3 369.9,233.5 374.1,233.7 378.2,233.9 382.4,234.0 386.6,234.2 390.8,234.3 394.9,234.4 399.1,234.5 403.3,234.5 407.5,234.6 411.6,234.7 415.8,234.7 420.0,234.8 424.2,234.8 427.7,234.9 431.3,234.9 434.8,235.0 438.4,235.0 441.9,235.1 445.5,235.1 449.1,235.2 452.6,235.2 456.2,235.3 459.7,235.3 463.3,235.3 466.8,235.4 470.4,235.4 474.1,235.4 478.3,235.4 482.5,235.4 486.6,235.4 490.8,235.3 495.0,235.3 499.2,235.3 503.3,235.3 507.5,235.3 511.7,235.3 515.9,235.3 520.0,235.2 524.2,235.2 528.4,235.2 532.6,235.2 536.7,235.2 540.9,235.2 545.1,235.2 549.3,235.2 553.4,235.1 557.6,235.1 561.8,235.1 565.9,235.0 570.1,235.0 574.3,235.0 578.5,234.9 582.6,234.9 586.8,234.9 591.0,234.9 595.2,234.8 599.3,234.8 603.5,234.8 607.7,234.8 611.9,234.8 616.0,234.8 620.2,234.8 624.4,234.7 628.6,234.7 632.7,234.7 636.9,234.7 641.1,234.7 645.3,234.7 649.4,234.7 653.6,234.7 657.8,234.7 662.0,234.7 666.1,234.7 670.3,234.7 674.5,234.7 678.7,234.7 682.8,234.8 687.0,234.8 691.2,234.8 695.4,234.8 699.5,234.9" fill="none" style="stroke:var(--vp-c-brand-1)" stroke-width="2.5"/>
-<a href="#_1-find-the-path" style="text-decoration:none" aria-label="1. Find the path"><title>1. Find the path</title><circle cx="64.0" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="64.0" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">1</text></a>
-<a href="#_2-cut-across-the-trace" style="text-decoration:none" aria-label="2. Cut across the trace"><title>2. Cut across the trace</title><circle cx="106.6" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="106.6" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">2</text></a>
-<a href="#_3-cross-a-gap" style="text-decoration:none" aria-label="3. Cross a gap"><title>3. Cross a gap</title><circle cx="173.5" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="173.5" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">3</text></a>
-<a href="#_4-go-through-a-via" style="text-decoration:none" aria-label="4. Go through a via"><title>4. Go through a via</title><circle cx="448.6" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="448.6" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">4</text></a>
-<a href="#_5-pass-pads-and-branches" style="text-decoration:none" aria-label="5. Pass pads and branches"><title>5. Pass pads and branches</title><circle cx="696.0" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="696.0" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">5</text></a>
-<a href="#_6-join-it-all" style="text-decoration:none" aria-label="6. Join it all"><title>6. Join it all</title><circle cx="219.3" cy="181" r="11" style="fill:var(--vp-c-brand-1)"/><text x="219.3" y="185" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">6</text></a>
+<a href="#find-the-path" style="text-decoration:none" aria-label="1. Find the path"><title>1. Find the path</title><circle cx="64.0" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="64.0" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">1</text></a>
+<a href="#cut-across-the-trace" style="text-decoration:none" aria-label="2. Cut across the trace"><title>2. Cut across the trace</title><circle cx="106.6" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="106.6" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">2</text></a>
+<a href="#cross-a-gap" style="text-decoration:none" aria-label="3. Cross a gap"><title>3. Cross a gap</title><circle cx="173.5" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="173.5" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">3</text></a>
+<a href="#go-through-a-via" style="text-decoration:none" aria-label="4. Go through a via"><title>4. Go through a via</title><circle cx="448.6" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="448.6" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">4</text></a>
+<a href="#pass-pads-and-branches" style="text-decoration:none" aria-label="5. Pass pads and branches"><title>5. Pass pads and branches</title><circle cx="696.0" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="696.0" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">5</text></a>
+<a href="#join-it-all" style="text-decoration:none" aria-label="6. Join it all"><title>6. Join it all</title><circle cx="219.3" cy="181" r="11" style="fill:var(--vp-c-brand-1)"/><text x="219.3" y="185" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">6</text></a>
 <line x1="250" x2="274" y1="290" y2="290" stroke="#22a35a" stroke-width="2" stroke-dasharray="6 4"/><text x="280" y="294" style="fill:var(--vp-c-text-2)">impedance of each place</text><line x1="440" x2="464" y1="290" y2="290" style="stroke:var(--vp-c-brand-1)" stroke-width="2.5"/><text x="470" y="294" style="fill:var(--vp-c-text-2)">what a pulse sees (TDR)</text>
 </svg>
 
 | Stop | What it finds | Here |
 | --- | --- | --- |
-| [1. Find the path](#_1-find-the-path) | Which copper the signal goes along | 22.5 mm, one via |
-| [2. Cut across the trace](#_2-cut-across-the-trace) | The impedance at one place | 51.0 Ω |
-| [3. Cross a gap](#_3-cross-a-gap) | The detour of the return current | 138 Ω |
-| [4. Go through a via](#_4-go-through-a-via) | The impedance of the way down | 48.4 Ω |
-| [5. Pass pads and branches](#_5-pass-pads-and-branches) | What else loads the trace | None here |
-| [6. Join it all](#_6-join-it-all) | What a pulse sees | 88.6 Ω at the gap |
+| [1. Find the path](#find-the-path) | Which copper the signal goes along | 22.5 mm, one via |
+| [2. Cut across the trace](#cut-across-the-trace) | The impedance at one place | 51.0 Ω |
+| [3. Cross a gap](#cross-a-gap) | The detour of the return current | 138 Ω |
+| [4. Go through a via](#go-through-a-via) | The impedance of the way down | 48.4 Ω |
+| [5. Pass pads and branches](#pass-pads-and-branches) | What else loads the trace | None here |
+| [6. Join it all](#join-it-all) | What a pulse sees | 88.6 Ω at the gap |
 
 Everything is measured against **ground**, which is a list of nets (`ReferenceNets`). By default it has the nets named like ground, and those named like a supply that have a plane, since capacitors tie them to ground at these frequencies. Planes of other nets float and carry no return current.
 
-## 1. Find the path
+## 1. Find the path {#find-the-path}
 
 The copper of a net is a graph: traces, joined by pads, pours and plated holes. The path is the shortest way through it between two ends. For a pair, the second trace goes between the same parts as the first.
 
@@ -92,7 +92,7 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
 
 **In the code:** `extract_trace_path` in `path.rs`, on the graph of `net_graph.rs`. Ground is in `reference.rs`.
 
-## 2. Cut across the trace
+## 2. Cut across the trace {#cut-across-the-trace}
 
 Every half millimetre, the board is cut straight across the trace. The copper and dielectrics in that cut are solved in 2D, as if they went on forever along the trace. That gives the impedance at that place.
 
@@ -116,7 +116,7 @@ A pair needs less, as the fields of its two traces cancel a little way off. On a
 
 **In the code:** `Tracer::segments` in `trace_plan.rs`, `solve_cross_section` in `slicer.rs`, and `intersect_trace_cut` in `geometry.rs`.
 
-## 3. Cross a gap
+## 3. Cross a gap {#cross-a-gap}
 
 Where the plane below the trace has a gap, the return current has to go round it. A cut can't show that, because it takes the gap to go on forever. So the detour is worked out from the shape of the gap, and added to the cuts over it.
 
@@ -129,9 +129,9 @@ Where the plane below the trace has a gap, the return current has to go round it
 
 **In the code:** `plane_gaps.rs`, which also says what was tried and dropped.
 
-## 4. Go through a via
+## 4. Go through a via {#go-through-a-via}
 
-A via is measured on the board, with its drill, pads, antipads and the ground vias around it, and solved with the [2.5D via solver](./via_25d_solver). The solver gives a chain of parts, in the order that the signal passes them:
+A via is measured on the board, with its drill, pads, antipads and the ground vias around it, and solved with the [2.5D via solver](../solver/via_25d). The solver gives a chain of parts, in the order that the signal passes them:
 
 | Part | It is | Found from |
 | --- | --- | --- |
@@ -148,14 +148,14 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - A layer is a plane to the via if there is ground around it there, whatever else is on that layer.
 - The model needs a ground via. Without one within 2.5 mm, it takes one at that distance, and a caveat says that the real impedance is higher.
 - Each layer has its own antipad and pad, with their sizes on the board. Both vias of a pair have the same model, so it gets the mean of their antipads, and the pads of the first.
-- A plane has [one slot round both vias](./via_25d_solver#a-slot-round-both-vias) of a pair if its opening is about as wide between the vias as beside them. Two round antipads that overlap are narrower there. Each layer of the model has the shape that it has on the board.
+- A plane has [one slot round both vias](../solver/via_25d#a-slot-round-both-vias) of a pair if its opening is about as wide between the vias as beside them. Two round antipads that overlap are narrower there. Each layer of the model has the shape that it has on the board.
 - The ground between the vias of a pair keeps their pads apart, as far as it isn't open there. The coupling is worked out over each plane as if it were closed, and over the next one behind it. The share that gets through a plane is $s^2$, where $s$ is how much of it is open within a pitch of the middle: the field goes through and back again. Solving the pads together with the outline of the plane gives nearly the same. In the demo board, with the antipads 0.04 mm apart, 13 % of the coupling gets through, and 35 % with a slot. The rule says 21 % and 26 %.
 - It also needs two layers of ground. If fewer reach the via, it takes ground that is further off, and then ground beside the traces that isn't there. A caveat says which.
 
 **In the code:** `Tracer::via_plan` in `via_plan.rs`, `StubSolver::via_coupling_f` in `stubs.rs`, `parts_of_jump` in `cascade.rs`, and
 `ViaNetworkModel::via_parts` in `engine/via_25d/src/circuit.rs`.
 
-## 5. Pass pads and branches
+## 5. Pass pads and branches {#pass-pads-and-branches}
 
 A pad is wider than its trace, and so adds capacitance where the trace goes over it. A branch that leads away from the path is an open stub, without the part at its end. Both draw current from the trace at one place, and have no length along it.
 
@@ -167,7 +167,7 @@ A pad is wider than its trace, and so adds capacitance where the trace goes over
 
 **In the code:** `stubs.rs` and `patches.rs`.
 
-## 6. Join it all
+## 6. Join it all {#join-it-all}
 
 Every cut, gap, via, pad and branch is now a small matrix (ABCD). Multiplied in the order of the path, they give the S-parameters of the whole trace. From those comes the TDR curve: what a short pulse from port 1 sees on its way.
 
@@ -227,7 +227,7 @@ In Rust these are `TracePlan::solve_segment`, `solve_via`, `solve_lumped` and `c
 - **All at once**, for tests and Python: `TraceAnalysis::run`. No UI is needed.
 - **Bit by bit**, for the app: `TraceAnalysis::poll`, once per frame. `partial` has the results so far, and `waiting` and `beside` what is still to come. The plan is made in the background too.
 
-Either way, the pieces are solved at the same time, on threads or in Web Workers: see [Job Pool & Web Workers](./web_workers). They can be done in any order, but the results are always the same, and the app shows them from port 1 onwards.
+Either way, the pieces are solved at the same time, on threads or in Web Workers: see [Job Pool & Web Workers](../web_workers). They can be done in any order, but the results are always the same, and the app shows them from port 1 onwards.
 
 This is the app with 35 of the 41 places left to solve. What is solved has its colour, and what is grey is still to come. Cuts that look the same are only solved once, so here the rest arrives almost at once. The TDR curve needs everything, so it comes last.
 
@@ -238,6 +238,6 @@ Both give the same results. The demo trace takes a fraction of a second. On a re
 
 ## How far to trust it
 
-Its TDR curve stays within 10 % of a 3D FDTD simulation of the same copper, on made-up boards and on a real one. [Traces on imported boards](../validation/traces) has the numbers, and the one measurement there is so far.
+Its TDR curve stays within 10 % of a 3D FDTD simulation of the same copper, on made-up boards and on a real one. [Traces on imported boards](../../validation/traces) has the numbers, and the one measurement there is so far.
 
-It leaves out losses and coupling along the way to other traces, which are on the [to-do list of the import](../todo/pcb_import). Parts on the trace are on that of the [real board](../todo/real_board).
+It leaves out losses and coupling along the way to other traces, which are on the [to-do list of the import](../../todo/pcb_import). Parts on the trace are on that of the [real board](../../todo/real_board).

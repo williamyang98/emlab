@@ -2,6 +2,8 @@
 //!
 //! A cell is one node, so two pieces of copper that reach into the same one are joined, also if there is a gap between them
 //! within it. Fine lines through each cell tell how many pieces there are.
+//!
+//! @design(solver/electrothermal_25d#from-shapes-to-resistors)
 
 use std::collections::BTreeSet;
 

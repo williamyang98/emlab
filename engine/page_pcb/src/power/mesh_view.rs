@@ -1,7 +1,7 @@
 //! The Mesh tab: the resistors that the current or the heat is solved in, over the board when it is close enough to see them,
 //! and what there is to know about the one that is selected.
 //!
-//! @design(board_power)
+//! @design(analysis/board_power#the-mesh)
 
 use std::collections::HashSet;
 

@@ -1,5 +1,7 @@
 //! What is put on the board: a supply with its loads, or a current between two places. A click on a pad is enough for most
 //! of it, as the net and the pads nearby tell what is likely meant.
+//!
+//! @design(analysis/board_power#on-the-page)
 
 use std::collections::HashMap;
 

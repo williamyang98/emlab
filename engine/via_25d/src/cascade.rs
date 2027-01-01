@@ -1,7 +1,7 @@
 //! 2-port ABCD microwave network cascade and synthetic Gaussian-pulse TDR / S-parameter
 //! synthesis for a PCB via transition.
 //!
-//! Design overview: @design(via_25d_solver).
+//! Design overview: @design(solver/via_25d#join-it-all).
 
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;

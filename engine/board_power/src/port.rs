@@ -1,4 +1,6 @@
 //! Supplies, loads and probes: what is connected to the board at two sides.
+//!
+//! @design(analysis/board_power#ports)
 
 use electrothermal_25d::Drive;
 use pcb_import::{PcbBoard, path::part_of};

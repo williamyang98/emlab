@@ -1,7 +1,7 @@
 //! What each size of a via does: how far a small change of it moves the parts of the circuit, and where the TDR shows
 //! that. For tuning a via by hand, or with a script of your own.
 //!
-//! @design(via_tuning)
+//! @design(analysis/via_tuning#tuning-by-hand)
 
 use job_pool::{Job, JobContext, JobError, JobHandle, submit};
 use rf_math::tdr_step_impedance;

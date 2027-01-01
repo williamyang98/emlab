@@ -1,7 +1,7 @@
 # Power on a Board
 
 `engine/board_power` finds the voltage drop, the current in the vias and the temperature of a board. How that works is in
-[Power on a Board](../design/board_power).
+[Power on a Board](../design/analysis/board_power).
 
 - **Cancel leaves the solver running** on native, until it is done with what it does. Where: `SceneSolver25d::settle`,
   which needs a way to ask `JobContext::check_stop` in each round. Done when a stopped job frees its thread within a second.

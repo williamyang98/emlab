@@ -1,7 +1,7 @@
 //! What a part of a via's circuit is called, and how its value was worked out, for whoever looks at it. Also the field
 //! across a trace, which a solve of a via doesn't keep.
 //!
-//! @design(via_25d_solver)
+//! @design(solver/via_25d#looking-at-the-circuit)
 
 use electrostatic_2d::{RunningSolve2d, Solve2d};
 use pcb_stackup::LengthUnit;

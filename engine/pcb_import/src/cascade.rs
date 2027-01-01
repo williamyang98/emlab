@@ -3,7 +3,7 @@
 //!
 //! Nothing is solved here, so a piece can be changed or replaced and joined again at once.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#join-it-all)
 
 use rf_math::{C0_SI, TdrProfile, TdrSection, tdr_distance_m};
 use via_25d::{Abcd, PulseResponse, ViaNetworkModel, ViaPart, ViaPartKind};

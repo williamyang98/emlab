@@ -1,6 +1,6 @@
 //! The Results tab of the trace impedance: its plots with more room than beside the board, and a table of its sections.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance)
 
 use visualiser_ui::ui::{self, Tone};
 

@@ -1,6 +1,6 @@
 //! Which copper carries the return current: ground, and the power planes that capacitors tie to it.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#find-the-path)
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

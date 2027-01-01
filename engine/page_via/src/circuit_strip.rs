@@ -13,7 +13,7 @@ const PADDING: f32 = 8.0;
 /// Between a text and the edges of its cell.
 const TEXT_MARGIN: f32 = 3.0;
 
-/// Parts whose value comes from the same field have the same colour. The figures of @design(via_tuning) have them too.
+/// Parts whose value comes from the same field have the same colour. The figures of @design(analysis/via_tuning#what-each-size-does) have them too.
 fn color_of(ui: &egui::Ui, part: &ViaPart) -> Color32 {
     let index = match part.kind {
         ViaPartKind::Trace { .. } => 0,

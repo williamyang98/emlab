@@ -1,6 +1,6 @@
 //! The Cross-Section tab of the trace impedance: the electric field at the place that the timeline is at, in a cut or in a via.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance)
 
 use std::sync::Arc;
 

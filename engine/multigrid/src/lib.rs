@@ -18,7 +18,7 @@
 //! It runs on a few threads, which all solves at the same time share, or on those of the [`rayon`] pool that it is called in. In
 //! the browser there is only one. However many there are, the result is the same to the last bit.
 //!
-//! @design(electrothermal_25d)
+//! @design(solver/electrothermal_25d#multigrid)
 
 mod levels;
 mod rows;

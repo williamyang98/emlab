@@ -1,4 +1,6 @@
 //! [`Grid`], the cells that a period of the line is cut into, and [`Copper`], how much of each is copper.
+//!
+//! @design(solver/planar_mom#one-period-in-cells)
 
 use std::collections::HashMap;
 

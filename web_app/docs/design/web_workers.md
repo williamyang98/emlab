@@ -67,7 +67,7 @@ let work = async {
 let mut work = Polled::new(work, request_repaint);
 ```
 
-It only moves on when it is asked, so the next stage starts a frame later. Dropping it stops its jobs. The [hatched planes](./planar_mom#on-several-workers) of a large line use this.
+It only moves on when it is asked, so the next stage starts a frame later. Dropping it stops its jobs. The [hatched planes](./solver/planar_mom#on-several-workers) of a large line use this.
 
 ## What can happen to a job
 
@@ -148,7 +148,7 @@ let fields = [("moduleUrl", module_url.into()), ("wasm", wasm_bindgen::module())
 await loaded.default({ module_or_path: message.wasm });
 ```
 
-Before, each worker got the address of the file, and loaded and compiled it again. Four that start together did that four times, at the same time. For the slowest [hatched line](./planar_mom#on-several-workers), in a build without `wasm-opt`:
+Before, each worker got the address of the file, and loaded and compiled it again. Four that start together did that four times, at the same time. For the slowest [hatched line](./solver/planar_mom#on-several-workers), in a build without `wasm-opt`:
 
 | Solve | Each compiles its own | The page's is sent |
 | --- | --- | --- |
@@ -222,7 +222,7 @@ Jobs that were stopped or lost in the browser aren't in the timeline, as nothing
 | Branches and gaps of a trace | One each, once all cuts are there, as they use them |
 | A 2.5D via, also in its optimiser | One for each trace that wasn't solved before, and one for each cut, with its mesh. The cuts wait for the traces if a width isn't known yet |
 | The start of the via optimiser | One, for the widths of the traces, and in 3D for its first guess from the 2.5D model |
-| 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread. One more for [hatched planes](./planar_mom), or about ten in two stages if they are large |
+| 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread. One more for [hatched planes](./solver/planar_mom), or about ten in two stages if they are large |
 
 The 3D solver isn't part of it, as it runs on the GPU.
 

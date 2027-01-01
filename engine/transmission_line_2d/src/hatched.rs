@@ -1,4 +1,6 @@
 //! What hatched planes add to the results of a cross-section, which has solid ones.
+//!
+//! @design(solver/planar_mom#solid-planes-and-the-ratios)
 
 use std::ops::Deref;
 

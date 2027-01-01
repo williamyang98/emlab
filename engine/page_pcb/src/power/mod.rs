@@ -2,7 +2,7 @@
 //! tab with all numbers in [`results`], the choice of a solver in [`solver_panel`], and the one with the resistors behind them in [`mesh_view`]. This runs the solver and
 //! says what a click does.
 //!
-//! @design(board_power)
+//! @design(analysis/board_power#on-the-page)
 
 mod map;
 mod mesh_view;

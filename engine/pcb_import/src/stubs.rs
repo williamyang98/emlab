@@ -9,7 +9,7 @@
 //! The cuts leave out the pads on the path, as they are here. Letting the cuts see them was tried: it depends on
 //! where a cut happens to be, and takes a pad to go on forever.
 //!
-//! @design(trace_impedance)
+//! @design(analysis/trace_impedance#pass-pads-and-branches)
 
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
