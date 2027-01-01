@@ -28,7 +28,7 @@
   border-radius: 8px !important;
 }
 
-/* Widen the main content container */
+/* The text fills all that the sidebar and the outline leave, as equations and tables are wide */
 .VPDoc.has-aside .content-container,
 .VPDoc .container,
 .VPDoc:not(.has-sidebar) .content,
@@ -38,14 +38,23 @@
   max-width: 100% !important;
 }
 
+/* `.VPDoc` and the outline have their own padding beside it */
+@media (min-width: 960px) {
+  .VPDoc.has-sidebar > .container > .content {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+}
+
 /* Screenshots that have a version for each theme */
 .dark .light-only,
 html:not(.dark) .dark-only {
   display: none;
 }
 
-/* MathJax overflow fixes */
+/* An equation that is too wide scrolls by itself. One with a number has its whole width as `min-width`, so the page would */
 mjx-container.MathJax {
+  min-width: 0 !important;
   overflow-y: hidden;
   overflow-x: auto;
 }
