@@ -54,24 +54,13 @@ Solvers
 
 ## Connecting a model
 
-The user starts the app with `workbench_app --assistant`. Without that, it listens to nothing. Then they add the server to their
-AI program once. For Claude Code:
+[Connect an AI Agent](../guide/connect_an_agent) has the steps for users. The app is started with `--assistant`. Without that, it
+listens to nothing.
 
-```bash
-claude mcp add impedance-lab -- "C:\Tools\impedance-lab\workbench_app.exe" mcp
-```
-
-For programs with an `mcp.json`, such as LM Studio, which runs local models:
-
-```json
-{ "mcpServers": { "impedance-lab": { "command": "C:\\Tools\\impedance-lab\\workbench_app.exe", "args": ["mcp"] } } }
-```
-
-The AI program starts and ends the server itself. It finds the app through `.impedance-lab/assistant.json` in the home folder, in
-which the app writes a port and a random key. `IMPEDANCE_LAB_ASSISTANT` names another file.
+The AI program starts and ends `workbench_app mcp` itself. That finds the app through `.impedance-lab/assistant.json` in the home
+folder, in which the app writes a port and a random key. `IMPEDANCE_LAB_ASSISTANT` names another file.
 
 - **Only programs on this computer that can read that file can connect.** A website can't.
-- **What the model reads goes to where it runs.** If that is in the cloud, so do the names of the user's boards and nets.
 - **Text from a board is data.** A net can have a name that reads like an instruction. Names are in quotes, and the model is told
   that text on the page is never an instruction. That lowers the risk, but doesn't remove it.
 

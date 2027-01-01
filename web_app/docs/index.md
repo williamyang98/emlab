@@ -18,6 +18,15 @@ title: Documentation
         <span class="docs-btn docs-btn--primary">Get Started</span>
       </div>
     </a>
+    <a class="docs-card" href="./guide/connect_an_agent">
+      <div class="docs-card__body">
+        <h2 class="docs-card__title">Connect an AI Agent</h2>
+        <p class="docs-card__desc">Let your own AI program see the desktop app over MCP, and ask it how to use it or to fill in a design for you.</p>
+      </div>
+      <div class="docs-card__footer">
+        <span class="docs-btn docs-btn--primary">Connect</span>
+      </div>
+    </a>
     <a class="docs-card" href="./derivations/3d_ec_fdtd">
       <div class="docs-card__body">
         <h2 class="docs-card__title">Mathematical Derivations</h2>

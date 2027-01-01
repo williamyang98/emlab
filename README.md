@@ -6,95 +6,105 @@
 
 **DISCLOSURE**: Most of this code was written or at least heavily co-written with AI agents
 
-# Impedance Lab (EC-FDTD 3D)
+# Impedance Lab
 
-A GPU electromagnetic field solver for PCB traces and antennas. You describe a board's geometry,
-and it simulates how signals travel along it and radiate off it, then shows the fields, the
-impedance and the radiation pattern live in 3D. It runs on the desktop, in the browser (WebGPU)
-and from Python, and it is checked in more than 150 built-in scenarios, against textbook
-formulas, other solvers and measurements.
-
-Under the hood it is a 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** solver
-written in Rust on WebGPU compute shaders.
+Calculates the impedance of traces and vias on circuit boards, how a current heats a board, and where an antenna radiates to. At its
+core is a 3D electromagnetic field solver (EC-FDTD) that runs on the GPU, with faster 2D and 2.5D solvers beside it. It is written in
+Rust on WebGPU, and runs on the desktop, in the browser and from Python.
 
 <p align="center">
-  <a href="https://williamyang98.github.io/emlab/"><strong>Try it in your browser (WebGPU)</strong></a>
+  <a href="https://williamyang98.github.io/emlab/"><strong>Try it in your browser</strong></a>
   ·
   <a href="https://williamyang98.github.io/emlab/docs/">Docs</a>
   ·
-  <a href="#try-it">Desktop app</a>
-  ·
-  <a href="#from-python">Python (<code>em_lab</code>)</a>
+  <a href="https://williamyang98.github.io/emlab/docs/python/">Python library</a>
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/workbench_3d_dark.png">
-  <img alt="3D Workbench showing a 3D coaxial PCB via with live 3D fields, geometry, and layers dock" src="web_app/docs/public/screenshots/workbench_3d_light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/dc_power_dark.png">
+  <img alt="A four-layer board in 3D, coloured by the current in its copper and vias, with the loads and the results beside it" src="web_app/docs/public/screenshots/dc_power_light.png">
 </picture>
 
-## What you can do with it
+## What it does
 
-- **Design transmission lines**: microstrips, symmetric/offset striplines, differential pairs,
-  broadside pairs and coplanar guard traces with stitching vias, over solid or hatched ground planes (`Z0`,
-  `Z_diff`/`Z_comm`, `ε_eff`, loss, S-parameters).
-  A 2D solver follows every edit, and a 3D simulation of the same design checks it.
-- **Design 3D PCB vias**: single-ended and differential vias in a ring of return vias, with
-  port-1 TDR along the full signal path, two-plane core `Z0(f)`, and 2-port S-parameters. An
-  optimiser tunes the traces, cage, pitch and antipad together until the whole TDR curve sits on the target impedance.
-  A 2.5D solver gives a first answer for the same designs in a fraction of a second.
-- **Check an imported board**: open a KiCad board or its Gerber files, pick a net or pair, and see the
-  impedance and TDR curve along the trace, with its vias, gaps in the ground plane, pads and branches, in
-  seconds and without a 3D simulation.
-- **See what a current does to it**: pick the supplies and loads on that board, and get the voltage drop, the current in each
-  via and how hot the copper gets, with its limits checked.
-- **Simulate antennas**: patch and slot antennas and 1D/2D phased arrays, with their far-field
-  radiation pattern in 3D and in polar cuts. The phased array page steers the beam live.
-- **See inside the simulation**: the field as a 3D volume or slice, the declared geometry, the
-  graded mesh it was built on, and the equivalent circuit (R, C, L) of any cell.
-- **Script it from Python**, with NumPy arrays in and out.
+- **Transmission lines**: design a microstrip, stripline, pair or coplanar line, over solid or hatched planes. A 2D solver follows
+  every edit, and a 3D simulation checks it.
+- **Vias**: design single and differential vias with their return vias, and let the optimiser tune them until the TDR curve is at the
+  target.
+- **Boards from KiCad or Gerber files**: see the impedance along any trace, and the voltage drop, the current in each via and the
+  temperature from supply to load.
+- **Antennas**: simulate a phased array, and steer its beam live.
+- **Tests**: run more than 150 scenarios in the app, each checked against a known answer.
 
-It handles arbitrary materials (permittivity, conductivity, permeability), zero-thickness copper
-sheets, lumped resistors, capacitors and inductors, and absorbing boundaries (CFS-CPML) for open
-space.
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/trace_impedance_dark.png">
+        <img alt="A USB pair on an imported board, with its impedance along the way" src="web_app/docs/public/screenshots/trace_impedance_light.png">
+      </picture>
+      <p align="center">Impedance along a pair of an imported board</p>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/via_dark.png">
+        <img alt="The via designer with a stackup, a 3D preview, and the results of both solvers" src="web_app/docs/public/screenshots/via_light.png">
+      </picture>
+      <p align="center">Via designer</p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/workbench_3d_dark.png">
+        <img alt="The electric field of a pulse on its way through a via" src="web_app/docs/public/screenshots/workbench_3d_light.png">
+      </picture>
+      <p align="center">A pulse on its way through a via, in 3D</p>
+    </td>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/transmission_line_dark.png">
+        <img alt="The transmission line designer with a stackup, its sizes, and the results of both solvers" src="web_app/docs/public/screenshots/transmission_line_light.png">
+      </picture>
+      <p align="center">Transmission line designer</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/phased_array_3d_dark.png">
+        <img width="50%" alt="An array of 4 x 4 patches, and the lobe of its steered beam in 3D" src="web_app/docs/public/screenshots/phased_array_3d_light.png">
+      </picture>
+      <p align="center">Phased array with a steered beam</p>
+    </td>
+  </tr>
+</table>
 
-### PCB via designer
+## Run the desktop app
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/via_dark.png">
-  <img alt="Via designer with a stackup editor, a 3D preview, and the results of the 2.5D and 3D solvers beside each other" src="web_app/docs/public/screenshots/via_light.png">
-</picture>
-
-### Transmission line designer
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/transmission_line_dark.png">
-  <img alt="Transmission line designer with a stackup editor, the sizes of the line, and the results of the 2D and 3D solvers beside each other" src="web_app/docs/public/screenshots/transmission_line_light.png">
-</picture>
-
-### 3D phased arrays & antenna patterns
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/phased_array_3d_dark.png">
-  <img alt="4x4 Phased Array live EC-FDTD radiation pattern compared against theoretical Balanis model" src="web_app/docs/public/screenshots/phased_array_3d_light.png">
-</picture>
-
-## Try it
-
-Run the desktop workbench (requires Rust 1.95+ and a Vulkan, DX12, Metal, or OpenGL GPU):
+Needs [Rust](https://rustup.rs) 1.95+ and a GPU with Vulkan, DirectX 12, Metal or OpenGL:
 
 ```bash
 cargo run --release -p workbench_app
 ```
 
-Add `-- --assistant` to let your own AI model see the app, so that you can ask it how to use it, or to fill in a design for
-you. `-- --help` says what it can see and do, and how to connect it.
+Or use the same app [in your browser](https://williamyang98.github.io/emlab/), if it has WebGPU.
 
-Or open the same workbench directly in a WebGPU browser at [williamyang98.github.io/emlab](https://williamyang98.github.io/emlab/). For local browser builds and full prerequisites, see [Contributing](CONTRIBUTING.md).
+## Connect an AI agent
 
-## From Python
+Your own AI agent can see the desktop app over MCP, show you where to click, and suggest values that you apply or not:
 
-The `em_lab` package covers everything above, from a one-line impedance to stepping the GPU solver
-yourself. A trace's impedance takes a moment on the CPU:
+1. Start the app with `cargo run --release -p workbench_app -- --assistant`.
+2. Add it to your agent, once. For Claude Code, with the full path of the app:
+   ```bash
+   claude mcp add impedance-lab -- "<repository>/target/release/workbench_app" mcp
+   ```
+3. Ask it something, such as "How do I get 50 ohm?"
+
+[Connect an AI Agent](https://williamyang98.github.io/emlab/docs/guide/connect_an_agent.html) has the steps for other programs, what
+the agent can see, and what to do if it doesn't connect. The version in the browser can't connect to one.
+
+## Use it from Python
 
 ```python
 from em_lab import transmission_line_2d
@@ -107,61 +117,19 @@ print(f"{transmission_line_2d.solve(trace).tem.z0_ohms:.1f} ohm")
 # 50.9 ohm
 ```
 
-A via's impedance along its path, simulated in 3D on the GPU, takes about a minute:
+- [Guide](https://williamyang98.github.io/emlab/docs/python/): how to install it, and what it can do
+- [API reference](https://williamyang98.github.io/emlab/docs/python/api/): every module, class and function
+- [Examples](engine/em_lab_py/examples/): complete scripts
 
-```python
-from em_lab import gpu, via_3d
+## How it is checked
 
-via = via_3d.ViaConfig.coax_4layer().replace(resolution_m=0.1e-3)
-for region in via_3d.simulate(gpu.GpuContext(), via).tdr.regions:
-    print(f"{region.name}: {region.mean_ohms:.1f} ohm")
-# Entry trace: 49.3 ohm
-# Entry transition: 49.8 ohm
-# Via core: 47.5 ohm
-# Exit transition: 47.6 ohm
-# Exit trace: 49.4 ohm
-```
+Results are compared with formulas, other solvers and measurements, as tests and on the Tests page of the app.
+[Validation](https://williamyang98.github.io/emlab/docs/validation/) says how close they are, and what is still missing.
 
-[The guide](web_app/docs/python/index.md) covers installing it, the other designs, and simulating a
-geometry of your own. [`engine/em_lab_py/examples/`](engine/em_lab_py/examples/) has complete scripts.
+## Contributing
 
-## How results are checked
-
-The same scenarios run as tests (`cargo test --release -p test_catalog --test catalog`) and on the Tests page of the
-workbench, each checked against an independent reference. These are the ones for the 3D solver. The 2D and 2.5D solvers,
-hatched ground planes and imported boards have [theirs](web_app/docs/validation/) too:
-
-| Group | Scenarios | Checked against |
-| --- | --- | --- |
-| Core verification | Dipole radiation, microstrips, X/Y/Z boundary decay | Absorption and propagation sanity checks |
-| Microstrip impedance | 33, 50 and 80 Ω on FR-4, Rogers, air, zero-thickness copper | Hammerstad-Jensen, Wheeler |
-| Differential pairs | 85, 100 and 120 Ω edge-coupled pairs, odd mode | Kirschning & Jansen (1984) |
-| Striplines | A 50 Ω trace and a 100 Ω pair between two planes on FR-4 | Cohn |
-| Coaxial cable | Round and square cables, also with the loss of FR-4 and of steel | Exact formula |
-| Metal box | Resonances along X, Y and Z, and how fast a lossy filling fades | Exact formula |
-| 2-port S-parameters | Stepped-impedance line | Lossless ABCD cascade |
-| Lumped elements | 50 and 150 Ω loads, short, RC step, LC resonator | Γ(f), τ = RC, f₀ = 1/(2π√LC) |
-| Phased arrays | Four 1D patch strips (broadside, steered, binomial, grating lobe) and two 2D 4×4 patch arrays (broadside, steered) | Balanis array factor × element pattern |
-| Antennas | 10 GHz inset-fed patch, half-wave slot | Balanis resonance model, Babinet's principle |
-| Mesh convergence | One line on five meshes | Grading leaves Z0 unchanged; refinement converges |
-| Coaxial via | Top-to-bottom via in a ring of buried return vias, on four meshes, with a TDR trace | 2D quasi-static solve of the ring; Hammerstad-Jensen |
-
-The solver's update equations are derived and checked symbolically in SymPy (`proofs/`), and the
-equation numbers in the code, shaders and documentation are cross-checked against them.
-
-## Documentation
-
-- [Contributing](CONTRIBUTING.md): building, layout and pull request checklist.
-- [Testing](web_app/docs/guide/testing.md): test matrix, `egui_kittest`, GPU/CI conventions and linters.
-- [Validation](web_app/docs/validation/): what the solvers are compared with, how close they are, and
-  what is still missing.
-- [Architecture](web_app/docs/guide/architecture.md): how the solvers, designs and apps fit together.
-- [Python library](web_app/docs/python/index.md): the `em_lab` guide.
-- [Derivations](web_app/docs/derivations/): step-by-step maths for FDTD, EC-FDTD and CFS-CPML.
-- [Design documents](web_app/docs/design/): how the larger pieces work, linked from `@design(<page>)`
-  comments in the code.
-- [Pitfalls](web_app/docs/pitfalls/): non-obvious constraints, linked from `@pitfall(PIT-NNN)`
-  comments in the code.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the build, the layout of the code and the checks. The
+[architecture](https://williamyang98.github.io/emlab/docs/guide/architecture.html) says how it fits together.
 
 ## License
 

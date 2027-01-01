@@ -95,6 +95,7 @@ export default defineConfig({
       {
         text: "Guide",
         items: [
+          { text: "Connect an AI Agent", link: "/guide/connect_an_agent" },
           { text: "Architecture", link: "/guide/architecture" },
           { text: "Contributing", link: "/guide/contributing" },
           { text: "Testing", link: "/guide/testing" },
