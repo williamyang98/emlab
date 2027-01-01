@@ -120,8 +120,7 @@ a net works, as if a probe touched it.
 
 The rings of the vias are green up to 80 % of their limit, yellow up to it, and red above. A click on a via or on a row of the
 problems shows it on the board. In 3D, each part of a via between two layers has the colour of its own current.
-The hole of a pin where current goes in or out is grey: its pads are one node, as solder and the lead carry the current too, so that of the
-hole isn't known. Cooling, limits and the plating of the vias are in Cooling and Limits.
+A hole is grey where two spots join its layers from outside, as nothing tells then how much goes through it. Cooling, limits and the plating of the vias are in Cooling and Limits.
 
 The colours of the temperature start at that of the air, and span at least 10 K. A board that hardly warms up is all in one
 colour.
@@ -189,9 +188,13 @@ println!("{nodes} nodes, {resistors} resistors, {:.0} % in narrow copper", 100.0
 [2.5D Current and Heat](../solver/electrothermal_25d) has the equations, the networks and the two ways to solve them. From a board, its scene gets:
 
 - **A net on each layer** as a sheet, for the nets that have a port or are behind a part with a resistance. For the heat, the copper of all nets and the dielectric.
-- **A hole** as a barrel. `DrillHole::drill_diameter_m` is taken to be the outside of it, and its copper is 20 µm thick unless `plating_m` says otherwise. Plated
-  holes of all nets carry heat, which is how stitching vias and a ground plane cool a part.
-- **A pin** as a contact with one voltage all over its pad.
+- **A hole** as a barrel. Board files have the finished hole, so the copper is around `DrillHole::drill_diameter_m`, 20 µm thick unless `plating_m` says
+  otherwise. Plated holes of all nets carry heat, which is how stitching vias and a ground plane cool a part.
+- **The hole of a pin** as a barrel filled with solder and a lead of brass that is 0.25 mm thinner than the hole. These carry half of the current at 0.5 mm, 72 % at 1 mm and 86 % at 2 mm, so the
+  limit of such a hole is that of its copper alone, divided by the part that the copper carries (`ViaResult::wall_share`). A hole counts as one of a pin if a pin has the same pads at
+  both of its ends, without other holes in them, and it is 0.5 to 2 mm wide. The holes below a chip that cool it aren't, and larger ones are for screws. `has_soldered_pins` turns it off.
+- **A pin** as a contact with one voltage all over its pad. If it goes through the board, that is the pad on the side of its part, where its lead comes in. The other layers get
+  the current through the hole. KiCad files say on which side a part is. With Gerber files it is the top, unless the part has pads that are only at the bottom.
 - **Still air**, by `to_air_w_m2k` at the top and the bottom.
 
 Warm copper resists more, so current and temperature are solved in turn. If that has no end, the board would heat up without limit, which is `Problem::Runaway`.

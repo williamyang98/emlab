@@ -1,7 +1,7 @@
 //! Materials, shapes, and the scene that they are in.
 
 use electrothermal_25d::{
-    Barrel, Contact, ContinuousScene25d, HeatSource, LayerId, Material25d, MaterialId, NetId, Pads, PlanarShape, Port,
+    Barrel, Contact, ContinuousScene25d, Fill, HeatSource, LayerId, Material25d, MaterialId, NetId, Pads, PlanarShape, Port,
     SeriesResistor, SheetOp,
 };
 use numpy::{AllowTypeChange, PyArrayLike2};
@@ -40,6 +40,16 @@ impl PyMaterial25d {
     #[staticmethod]
     fn copper() -> Self {
         Material25d::copper().into()
+    }
+
+    #[staticmethod]
+    fn solder() -> Self {
+        Material25d::solder().into()
+    }
+
+    #[staticmethod]
+    fn brass() -> Self {
+        Material25d::brass().into()
     }
 
     #[staticmethod]
@@ -231,6 +241,8 @@ pub struct PyBarrel {
     inner: Barrel,
     net: Option<String>,
     material: Material25d,
+    /// With the section of each (m²).
+    fill: Vec<(Material25d, f64)>,
 }
 
 impl PyBarrel {
@@ -254,6 +266,10 @@ impl PyBarrel {
                 "layers" => self.inner.layers = <[usize; 2]>::from(value.extract::<(usize, usize)>()?).map(|k| LayerId(k as u32)),
                 "net" => self.net = value.extract()?,
                 "material" => self.material = value.extract::<PyMaterial25d>()?.inner,
+                "fill" => {
+                    let fill: Vec<(PyMaterial25d, f64)> = value.extract()?;
+                    self.fill = fill.into_iter().map(|(material, section_m2)| (material.inner, section_m2)).collect();
+                }
                 _ => return Ok(false),
             }
             Ok(true)
@@ -275,8 +291,8 @@ impl PyBarrel {
         fields: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let layers = [layers.0, layers.1].map(|layer| LayerId(layer as u32));
-        let inner = Barrel { ends: [center.into(); 2], diameter_m, wall_m, material: MaterialId::AIR, layers, net: None };
-        Self { inner, net, material: Material25d::copper() }.changed("Barrel", fields)
+        let inner = Barrel { ends: [center.into(); 2], diameter_m, wall_m, material: MaterialId::AIR, layers, net: None, fill: Vec::new() };
+        Self { inner, net, material: Material25d::copper(), fill: Vec::new() }.changed("Barrel", fields)
     }
 
     #[pyo3(signature = (**changes))]
@@ -320,8 +336,18 @@ impl PyBarrel {
     }
 
     #[getter]
+    fn fill(&self) -> Vec<(PyMaterial25d, f64)> {
+        self.fill.iter().map(|(material, section_m2)| (material.clone().into(), *section_m2)).collect()
+    }
+
+    #[getter]
     fn section_m2(&self) -> f64 {
         self.inner.section_m2()
+    }
+
+    #[getter]
+    fn inner_section_m2(&self) -> f64 {
+        self.inner.inner_section_m2()
     }
 
     fn __repr__(&self) -> String {
@@ -486,7 +512,9 @@ impl PyContinuousScene25d {
         }
         let net = barrel.net.as_deref().map(|net| self.net(net)).transpose()?;
         let material = self.material(&barrel.material.into());
-        Ok(self.inner.add_barrel(Barrel { net, material, ..barrel.inner }).index())
+        let fill = barrel.fill.into_iter().map(|(filling, section_m2)| Fill { material: self.material(&filling.into()), section_m2 });
+        let fill = fill.collect();
+        Ok(self.inner.add_barrel(Barrel { net, material, fill, ..barrel.inner }).index())
     }
 
     #[pyo3(signature = (name, plus, minus = None))]
@@ -544,9 +572,10 @@ impl PyContinuousScene25d {
     #[getter]
     fn barrels(&self) -> Vec<PyBarrel> {
         let barrels = self.inner.barrels().iter().map(|barrel| PyBarrel {
-            inner: Barrel { material: MaterialId::AIR, net: None, ..barrel.clone() },
+            inner: Barrel { material: MaterialId::AIR, net: None, fill: Vec::new(), ..barrel.clone() },
             net: barrel.net.map(|net| self.net_name(net)),
             material: self.inner.material(barrel.material).clone(),
+            fill: barrel.fill.iter().map(|fill| (self.inner.material(fill.material).clone(), fill.section_m2)).collect(),
         });
         barrels.collect()
     }

@@ -4,7 +4,7 @@
 //! Downstream 2D cross-section slicers, 2.5D via-jump cascades, and (later) 3D FDTD corridor
 //! builders all consume this single IR.
 
-use std::f64::consts::TAU;
+use std::{collections::BTreeSet, f64::consts::TAU};
 
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ pub struct CopperLayer {
 pub struct DrillHole {
     /// Centre `(x, y)` in board coordinates (metres).
     pub center: [f64; 2],
-    /// Finished drill / barrel outer diameter, or the width of a slot (metres).
+    /// Of the finished hole, or the width of a slot (metres). Impedances take it as the outside of the barrel.
     pub drill_diameter_m: f64,
     /// For a slot, how far its rounded ends are from the middle: they are at `center` ± this (metres).
     /// Vias are calculated as if they were round.
@@ -207,6 +207,9 @@ pub struct PcbBoard {
     pub drills: Vec<DrillHole>,
     #[serde(default)]
     pub ports: Vec<PortSpec>,
+    /// The parts that sit on the bottom, such as `U4`. Gerber files don't say, so it is empty then.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub parts_below: BTreeSet<String>,
     /// Offset subtracted from raw CAD/Gerber coordinates when normalized to board-relative origin.
     #[serde(default)]
     pub origin_offset_m: [f64; 2],
@@ -582,6 +585,7 @@ impl PcbBoard {
             source_files: Vec::new(),
             import_warnings: Vec::new(),
             import_problems: Vec::new(),
+            parts_below: BTreeSet::new(),
         }
     }
 
@@ -732,6 +736,7 @@ impl PcbBoard {
             source_files: Vec::new(),
             import_warnings: Vec::new(),
             import_problems: Vec::new(),
+            parts_below: BTreeSet::new(),
         }
     }
 }

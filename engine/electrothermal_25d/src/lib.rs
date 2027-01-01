@@ -77,7 +77,7 @@ pub use results::{
     Way,
 };
 pub use scene::{
-    Barrel, BarrelId, Contact, ContinuousScene25d, HeatSource, HeatSourceId, Layer, LayerId, Material25d, MaterialId, NetId,
+    Barrel, BarrelId, Contact, ContinuousScene25d, Fill, HeatSource, HeatSourceId, Layer, LayerId, Material25d, MaterialId, NetId,
     Pads, Port, PortId, ResistorId, SeriesResistor, SheetOp, Side,
 };
 pub use solver::SceneSolver25d;

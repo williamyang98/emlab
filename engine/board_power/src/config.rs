@@ -10,7 +10,8 @@ use crate::{Port, PowerError};
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     /// All pads of a pin, such as `U4.29`. The whole pad has one voltage, as solder and the lead of a part carry the
-    /// current across it.
+    /// current across it. Where a pin goes through the board, that is the pad on the side of its part, and the current gets to
+    /// the other layers through the hole.
     Pin(String),
     /// All pads of a part, such as `U4`, for its heat. They are of several nets, so no current can go in there.
     Part(String),
@@ -86,7 +87,8 @@ impl Default for HeatConfig {
 pub struct Limits {
     pub temperature_c: f64,
     /// For each via (A). `None` is the current that would warm its copper by [`Self::via_rise_k`] according to IPC-2221,
-    /// with its constant for inner copper. That doesn't know the planes around the via, which cool it.
+    /// with its constant for inner copper. That doesn't know the planes around the via, which cool it. In the hole of a pin
+    /// it is for the copper alone, so together with solder and the lead it carries more.
     pub via_current_a: Option<f64>,
     pub via_rise_k: f64,
     /// On the way to each load and back, and between the sides of a port that are on the same net (V).
@@ -108,8 +110,12 @@ pub struct PowerConfig {
     pub parts: Vec<SeriesPart>,
     /// The cells for the current (metres). A gap in the copper of a net that is narrower than 1.42 of them may be bridged.
     pub cell_m: f64,
-    /// Thickness of the copper in the vias (metres).
+    /// Thickness of the copper in the vias and the holes of pins (metres). It is around the hole that the board file has, which
+    /// is the finished one.
     pub plating_m: f64,
+    /// Whether the holes of pins are filled with solder and a lead, which then carry most of the current. Without it they are
+    /// as empty as a via.
+    pub has_soldered_pins: bool,
     /// `None` leaves out the temperature. All copper is then at 20 °C.
     pub heat: Option<HeatConfig>,
     pub limits: Limits,
@@ -124,6 +130,7 @@ impl Default for PowerConfig {
             parts: Vec::new(),
             cell_m: 0.1e-3,
             plating_m: 20e-6,
+            has_soldered_pins: true,
             heat: Some(HeatConfig::default()),
             limits: Limits::default(),
             method: MethodChoice::default(),

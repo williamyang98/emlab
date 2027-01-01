@@ -194,7 +194,7 @@ fn gpu_power_maps_are_on_the_copper_in_3d() {
     assert_eq!(h.state().power.selected_via, Some(0));
 }
 
-/// The pin has a pad on every layer, as in a KiCad file, so its hole is part of one node and has no resistors.
+/// The pin has a pad on every layer, as in a KiCad file.
 #[test]
 fn gpu_power_still_shows_the_holes_of_pins_once_it_is_solved() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
@@ -214,11 +214,17 @@ fn gpu_power_still_shows_the_holes_of_pins_once_it_is_solved() {
     let vias = &page.power.solved.as_ref().unwrap().results.vias;
     let (min, max) = pad.shape.aabb();
     let of_pin = |via: &&board_power::ViaResult| (0..2).all(|k| (min[k]..=max[k]).contains(&via.position_m[k]));
-    let hole = vias.iter().find(of_pin).unwrap();
-    assert!(hole.is_joined());
-    let mut paints = BTreeMap::new();
-    egui::__run_test_ui(|ui| paints = page.via_paints(ui));
+    let hole = vias.iter().position(|via| of_pin(&via)).unwrap();
+    assert!(vias[hole].wall_share < 0.5 && !vias[hole].is_joined());
+    let drill = vias[hole].drill.unwrap();
+    let paints_of = |page: &PcbImportPage| {
+        let mut paints = BTreeMap::new();
+        egui::__run_test_ui(|ui| paints = page.via_paints(ui));
+        paints
+    };
+    let paints = paints_of(page);
     assert_eq!(paints.len(), vias.len());
+    assert!(paints.values().all(|paint| paint.color != layer_maps::UNKNOWN));
     let spans = page.board.stackup.z_spans_from_bottom();
     for (drill, paint) in &paints {
         // Without a gap from the top to the bottom
@@ -227,10 +233,11 @@ fn gpu_power_still_shows_the_holes_of_pins_once_it_is_solved() {
         assert_eq!(paint.parts.last().unwrap().z_m[0], spans[drill.end_layer].0);
         assert!(paint.parts.windows(2).all(|parts| parts[0].z_m[0] == parts[1].z_m[1]));
     }
-    // It is neither within its limit nor above it
-    let of_hole = &paints[&hole.drill.unwrap()];
-    assert_eq!(of_hole.color, layer_maps::UNKNOWN);
-    assert!(paints.values().any(|paint| paint.color != layer_maps::UNKNOWN));
+    // Without a current of its own, it is neither within its limit nor above it, but still there
+    h.state_mut().power.solved.as_mut().unwrap().results.vias[hole].stretches.clear();
+    let joined = &paints_of(h.state())[&drill];
+    assert_eq!(joined.color, layer_maps::UNKNOWN);
+    assert_eq!(joined.parts.len(), paints[&drill].parts.len());
 }
 
 #[test]

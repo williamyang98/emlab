@@ -196,9 +196,9 @@ impl PcbImportPage {
         let titles: &[Title] = &[
             ("At (mm)", "", 110.0),
             ("Net", "", 90.0),
-            ("Hole", "The diameter of the drill", 70.0),
+            ("Hole", "The diameter of the finished hole", 70.0),
             ("Current", "Between the two layers where it carries the most", 75.0),
-            ("Limit", "From IPC-2221, or as it was set", 75.0),
+            ("Limit", "From IPC-2221, or as it was set. That of a pin is higher, as solder and its lead carry a part", 75.0),
             ("Of limit", "", 65.0),
             ("Lost", "The power that it turns into heat", 75.0),
             ("Temperature", "Where it is hottest", 85.0),
@@ -218,8 +218,8 @@ impl PcbImportPage {
                 1 => _ = ui.label(&via.net),
                 2 => _ = ui.label(format!("{:.2} mm", 1e3 * via.drill_diameter_m)),
                 3 if via.is_joined() => {
-                    let why = "Current goes in or out at this pin. Its solder and lead carry it too, so that of the hole isn't known";
-                    _ = ui.label("In a pin").on_hover_text(why);
+                    let why = "Current goes in or out on all of its layers, so nothing tells how much goes through the hole";
+                    _ = ui.label("Joined").on_hover_text(why);
                 }
                 3 => _ = ui.label(milli(via.current_a, "A")),
                 4 => _ = ui.label(milli(via.limit_a, "A")),

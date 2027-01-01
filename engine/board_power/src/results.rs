@@ -92,20 +92,23 @@ pub struct ViaResult {
     pub barrel: BarrelId,
     pub net: String,
     pub position_m: [f64; 2],
+    /// Of the finished hole, within the plating.
     pub drill_diameter_m: f64,
+    /// The part of the current that its copper carries. The rest is in the solder and the lead of a pin. 1 for a via.
+    pub wall_share: f64,
     /// Between the two layers where it carries the most (A). 0 if [`Self::is_joined`].
     pub current_a: f64,
+    /// Of the whole hole. The copper alone may carry [`Self::wall_share`] of it.
     pub limit_a: f64,
     pub power_w: f64,
-    /// From the top. Those between layers whose pads a port or a part joins are left out.
+    /// From the top. Those between layers that contacts join into one node are left out.
     pub stretches: Vec<ViaStretch>,
     /// `None` without [`crate::PowerConfig::heat`].
     pub temperature_c: Option<f64>,
 }
 
 impl ViaResult {
-    /// Whether it is the hole of a pin that a port or a part joins on all layers. Solder and the lead carry the current
-    /// too, so that of the barrel isn't known.
+    /// Whether contacts join it on all layers, as two spots on the same pin can. Nothing tells then how much goes through it.
     pub fn is_joined(&self) -> bool {
         self.stretches.is_empty()
     }

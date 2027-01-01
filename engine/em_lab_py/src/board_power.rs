@@ -426,6 +426,7 @@ impl PyPowerConfig {
                 "parts" => inner.parts = value.extract::<Vec<PySeriesPart>>()?.into_iter().map(|part| part.inner).collect(),
                 "cell_m" => inner.cell_m = value.extract()?,
                 "plating_m" => inner.plating_m = value.extract()?,
+                "has_soldered_pins" => inner.has_soldered_pins = value.extract()?,
                 "heat" => inner.heat = value.extract::<Option<PyHeatConfig>>()?.map(|heat| heat.inner),
                 "limits" => inner.limits = value.extract::<PyLimits>()?.inner,
                 "method" => inner.method.always = method_from_py(value.extract::<Option<String>>()?.as_deref())?,
@@ -479,6 +480,11 @@ impl PyPowerConfig {
     }
 
     #[getter]
+    fn has_soldered_pins(&self) -> bool {
+        self.inner.has_soldered_pins
+    }
+
+    #[getter]
     fn heat(&self) -> Option<PyHeatConfig> {
         self.inner.heat.clone().map(|inner| PyHeatConfig { inner })
     }
@@ -507,6 +513,7 @@ impl PyPowerConfig {
                 ("parts", list(self.parts().iter().map(PySeriesPart::__repr__).collect())),
                 ("cell_m", float_repr(self.inner.cell_m)),
                 ("plating_m", float_repr(self.inner.plating_m)),
+                ("has_soldered_pins", if self.inner.has_soldered_pins { "True" } else { "False" }.to_owned()),
                 ("heat", self.heat().map_or_else(|| "None".to_owned(), |heat| heat.__repr__())),
                 ("limits", self.limits().__repr__()),
                 ("method", method_repr(self.inner.method)),
@@ -678,6 +685,7 @@ pub struct PyViaResult {
     net: String,
     position_m: Point,
     drill_diameter_m: f64,
+    wall_share: f64,
     current_a: f64,
     limit_a: f64,
     power_w: f64,
@@ -698,6 +706,7 @@ impl From<&ViaResult> for PyViaResult {
             net: via.net.clone(),
             position_m: via.position_m.into(),
             drill_diameter_m: via.drill_diameter_m,
+            wall_share: via.wall_share,
             current_a: via.current_a,
             limit_a: via.limit_a,
             power_w: via.power_w,

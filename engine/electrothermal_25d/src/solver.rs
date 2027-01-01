@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    BarrelState, Cooling, DiscreteScene25d, Drive, ElectricalMesh, ElectrothermalError, Hottest, JoinedBy, Material25d,
+    BarrelState, Cooling, DiscreteScene25d, Drive, ElectricalMesh, ElectrothermalError, Hottest, JoinedBy,
     MethodChoice, OperatingPoint, PortState, Resistors, SheetMap, Side, SideState, Solution25d, Stretch, Temperatures,
     ThermalMesh, Unknowns,
     mesher::LinkOf,
@@ -250,7 +250,9 @@ impl SceneSolver25d {
             let next = thermal.solver.solve(&[sources])?.remove(0);
             let change = next.iter().zip(&rises).map(|(a, b)| (a - b).abs()).filter(|c| c.is_finite()).fold(0.0, f64::max);
             rises = next;
-            if change < SETTLED_K || flow.is_none() {
+            // The first flow is that at 20 °C, so in other air it takes another round even if nothing gets warmer
+            let is_as_warm = rounds > 0 || (cooling.ambient_c - 20.0).abs() < SETTLED_K;
+            if (change < SETTLED_K && is_as_warm) || flow.is_none() {
                 return Ok((flow, Rises { rises, rounds, is_settled: true }));
             }
             // Each round has to change less than the one before. The first starts with everything cold
@@ -445,8 +447,12 @@ fn heated(mesh: &DiscreteScene25d, electrical: &ElectricalMesh) -> Vec<Heated> {
             LinkOf::Barrel { barrel, from } => {
                 let barrel = &scene.barrels()[barrel.index()];
                 let [a, b] = [from, from + 1].map(|sheet| thermal.unknown_at(sheet, barrel.center()));
-                let material: &Material25d = scene.material(barrel.material);
-                Heated { ends: a.zip(b).map(|(a, b)| [a, b]), per_k: material.resistance_per_k }
+                // Side by side, each counts as much as it conducts
+                let [all, per_k] = scene.along(barrel).fold([0.0; 2], |[all, per_k], (material, section)| {
+                    let share = material.conductivity_s_m * section;
+                    [all + share, per_k + share * material.resistance_per_k]
+                });
+                Heated { ends: a.zip(b).map(|(a, b)| [a, b]), per_k: if all > 0.0 { per_k / all } else { 0.0 } }
             }
             LinkOf::Resistor(_) => Heated::default(),
         },

@@ -114,14 +114,17 @@ fn vias(config: &PowerConfig, scene: &BoardScene, solution: &Solution25d) -> Vec
             resistance_ohm: stretch.resistance_ohm,
             current_a: stretch.current_a,
         });
+        let wall_share = scene.scene.wall_share(barrel);
+        let wall_limit_a = limits.via_current_a.unwrap_or_else(|| ipc_2221_a(barrel.section_m2(), limits.via_rise_k));
         Some(ViaResult {
             drill: scene.drill_of(id),
             barrel: id,
             net: barrel.net.map_or_else(String::new, |net| scene.net_name(net)),
             position_m: barrel.center(),
-            drill_diameter_m: barrel.diameter_m,
+            drill_diameter_m: barrel.diameter_m - 2.0 * barrel.wall_m,
+            wall_share,
             current_a: state.current_a(),
-            limit_a: limits.via_current_a.unwrap_or_else(|| ipc_2221_a(barrel.section_m2(), limits.via_rise_k)),
+            limit_a: wall_limit_a / wall_share,
             power_w: state.power_w(),
             stretches: stretches.collect(),
             temperature_c: state.celsius,

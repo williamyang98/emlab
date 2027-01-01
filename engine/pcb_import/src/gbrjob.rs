@@ -4,7 +4,7 @@
 //! and from a directory on disk ([`load_gerber_dir`]).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use pcb_stackup::{DielectricKind, PcbStackup, StackupLayer};
@@ -600,6 +600,7 @@ fn load_sources(
         source_files,
         import_warnings,
         import_problems: problems,
+        parts_below: BTreeSet::new(),
     };
     infer_missing_nets(&mut board);
     board.validate()?;

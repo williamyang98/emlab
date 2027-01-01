@@ -29,8 +29,8 @@ results = board_power.solve(board, config)
 for load in results.loads:
     print(f"{load.label}: {load.voltage_v:.3f} V, {1e3 * load.feed.lost_v:.1f} mV lost")
 print(f"{1e3 * results.total_w:.0f} mW lost in the board, {results.heat.hottest.celsius:.0f} C at most")
-# U6.2: 3.285 V, 14.6 mV lost
-# EXT1.2: 3.287 V, 12.8 mV lost
+# U6.2: 3.286 V, 14.4 mV lost
+# EXT1.2: 3.287 V, 12.6 mV lost
 # 20 mW lost in the board, 104 C at most
 ```
 
@@ -53,13 +53,14 @@ for via in results.vias[:2]:
 strict = config.replace(limits=Limits(drop_v=8 * MM))
 for problem in board_power.solve(board, strict).problems:
     print(problem)
-# +3.3V: 0.90 A of 1.23 A
-# GND: 0.78 A of 1.23 A
-# 14.6 mV lost on the way to U6.2 and back, above 8.0 mV
-# 12.8 mV lost on the way to EXT1.2 and back, above 8.0 mV
+# +3.3V: 0.89 A of 1.29 A
+# GND: 0.78 A of 1.29 A
+# 14.4 mV lost on the way to U6.2 and back, above 8.0 mV
+# 12.6 mV lost on the way to EXT1.2 and back, above 8.0 mV
 ```
 
-The usual limit of a via is the current that would warm it by 10 K according to IPC-2221. `headroom` is how many times larger all
+The usual limit of a via is the current that would warm it by 10 K according to IPC-2221. The holes of pins are in `vias` too. They carry more, as solder and the
+lead take a part of the current (`wall_share` is what is left for the copper), unless the config has `has_soldered_pins=False`. `headroom` is how many times larger all
 currents could be before the first limit.
 
 ## The resistance between two places
@@ -72,7 +73,7 @@ demo = PcbBoard.demo_4layer_single_ended()
 probes = Place.spot((0.0, 0.0), layer=0), Place.spot((20 * MM, 2 * MM), layer=6)
 probe = PowerConfig.inject(1.0, *probes, heat=None)
 print(f"{1e3 * board_power.solve(demo, probe).resistance_ohm():.1f} mohm")
-# 31.0 mohm
+# 30.7 mohm
 ```
 
 A `layer` is a row of `PcbStackup.layers`, which counts the dielectrics too.
@@ -113,7 +114,7 @@ scene.scene.add_barrel(via.replace(center=(via.center[0] - 0.15 * MM, via.center
 two = board_power.solve(demo, probe, scene=scene)
 print(f"{1e3 * two.resistance_ohm():.1f} mohm")
 print([f"{via.current_a:.2f} A" for via in two.vias])
-# 29.9 mohm
+# 29.8 mohm
 # ['0.50 A', '0.50 A']
 ```
 
@@ -133,7 +134,7 @@ for amps in (1.0, 2.0, 3.0):
     print(f"{amps:.0f} A: {solution.temperatures.hottest.celsius:.0f} C")
 # 1 A: 31 C
 # 2 A: 50 C
-# 3 A: 89 C
+# 3 A: 88 C
 ```
 
 ## Choosing the solver
@@ -162,7 +163,7 @@ print(board_power.solve(demo, warm.replace(method="multigrid")).heat_solved_by.m
 mixed = board_power.solve(demo, warm.replace(multigrid_from=20_000))
 for by in (mixed.current_solved_by, mixed.heat_solved_by):
     print(by.method, "-", by.reason)
-# direct - 909 unknowns, fewer than 20,000
+# direct - 901 unknowns, fewer than 20,000
 # multigrid - 68,565 unknowns, at least 20,000
 ```
 

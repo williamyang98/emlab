@@ -46,6 +46,7 @@ def test_a_trace_with_a_via_adds_up(demo: PcbBoard) -> None:
     assert results.resistance_ohm() == pytest.approx(squares * PER_SQUARE + barrel, rel=0.03)
     (via,) = results.vias
     assert via.current_a == pytest.approx(1.0) and via.temperature_c is None
+    assert via.wall_share == 1.0, "a via is empty"
     assert results.heat is None and results.loads == []
     assert abs(results.balance().power_error) < 1e-6
     assert sum(copper.power_w for copper in results.copper_use()) == pytest.approx(results.copper_w, rel=1e-4)

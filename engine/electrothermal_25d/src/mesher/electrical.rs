@@ -134,7 +134,8 @@ impl ElectricalMesh {
                 post_ofs.push(JoinedBy::Barrel(id));
                 if at > first {
                     let length = scene.distance_m(order[at - 1], order[at]);
-                    let conductance = scene.material(barrel.material).conductivity_s_m * barrel.section_m2() / length;
+                    let along = scene.along(barrel).map(|(material, section)| material.conductivity_s_m * section);
+                    let conductance = along.sum::<f64>() / length;
                     links.push(PostLink { posts: [posts.len() - 2, posts.len() - 1], conductance });
                     link_ofs.push(LinkOf::Barrel { barrel: id, from: at - 1 });
                 }

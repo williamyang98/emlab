@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use electrothermal_25d::{
-    Barrel, BarrelId, Contact, ContinuousScene25d, Cooling, Drive, ElectrothermalError, LayerId, Material25d, MaterialId,
+    Barrel, BarrelId, Contact, ContinuousScene25d, Cooling, Drive, ElectrothermalError, Fill, LayerId, Material25d, MaterialId,
     Mesher25d, Method, MethodChoice, NetId, OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d, Way,
 };
 
@@ -435,6 +435,35 @@ fn a_few_levels_are_as_good_as_many_slices() {
             is_near(rise(board, width, 0), rise(board, width, 40), limit, &format!("{name}, {width} mm wide"));
         }
     }
+}
+
+/// Its wall and what is in it are side by side, also once they are warm.
+#[test]
+fn a_filled_barrel_conducts_with_all_that_is_in_it() {
+    let (mut scene, copper, layers, net) = bare(2);
+    let brass = scene.add_material(Material25d::brass());
+    layers.iter().for_each(|&layer| scene.add_shape(layer, net, rect([0.0, 0.0], [4.0, 4.0])));
+    let empty = Barrel::round([2.0 * MM; 2], 1.0 * MM, 20e-6, copper, [layers[0], layers[1]], net);
+    let barrel = Barrel { fill: vec![Fill { material: brass, section_m2: 0.5e-6 }], ..empty.clone() };
+    scene.add_barrel(barrel.clone());
+    let ends = layers.iter().map(|&layer| pin(net, layer, rect([0.0, 0.0], [1.0, 4.0])));
+    let port = scene.add_port("through", vec![ends.clone().next().unwrap()], vec![ends.clone().nth(1).unwrap()]);
+    let mesh = Mesher25d { current_cell_m: 0.1 * MM, heat_cell_m: Some(0.2 * MM) }.mesh(&scene).unwrap();
+    let mut solver = SceneSolver25d::new(mesh);
+    let [wall, fill] = [5.8e7 * empty.section_m2(), 1.6e7 * 0.5e-6];
+    let length = scene.distance_m(layers[0], layers[1]);
+    let mut ohms = |cooling: Option<Cooling>| {
+        let solution = solver.solve(&OperatingPoint { cooling, ..through(port, 1e-3) }).unwrap();
+        solution.barrel(BarrelId(0)).unwrap().stretches[0].resistance_ohm
+    };
+    is_near(ohms(None), length / (wall + fill), 1e-9, "at 20 °C");
+    let per_k = (wall * 0.00393 + fill * 0.0015) / (wall + fill);
+    is_near(ohms(Some(Cooling::still_air(100.0))), length / (wall + fill) * (1.0 + 80.0 * per_k), 1e-5, "at 100 °C");
+    is_near(scene.wall_share(&barrel), wall / (wall + fill), 1e-9, "share of the wall");
+
+    let too_much = Barrel { fill: vec![Fill { material: brass, section_m2: 0.8e-6 }], ..empty };
+    scene.add_barrel(too_much);
+    assert!(matches!(scene.validate(), Err(ElectrothermalError::InvalidScene(_))));
 }
 
 /// One solver for many operating points gives what a new one for each would.

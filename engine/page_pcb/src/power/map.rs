@@ -428,7 +428,7 @@ impl PcbImportPage {
     }
 
     /// The vias of the result in the colour of how they stand with their limit. Seen from the side, each part between two
-    /// layers has its own. Where a pin joins them, the current isn't known.
+    /// layers has its own. Where contacts join them, the current isn't known.
     pub(crate) fn via_paints(&self, ui: &egui::Ui) -> BTreeMap<usize, ViaPaint> {
         let spans = self.board.stackup.z_spans_from_bottom();
         let paint = |via: &ViaResult| {

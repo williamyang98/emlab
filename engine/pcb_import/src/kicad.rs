@@ -141,6 +141,7 @@ fn load(
         origin_offset_m: [0.0, 0.0],
         import_warnings: warnings,
         import_problems: problems,
+        parts_below: board.footprints.iter().filter(|part| part.back && !part.reference.is_empty()).map(|part| part.reference.clone()).collect(),
     };
     infer_missing_nets(&mut board);
     board.validate()?;

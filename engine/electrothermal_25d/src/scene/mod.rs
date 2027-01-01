@@ -95,11 +95,23 @@ pub struct Barrel {
     pub layers: [LayerId; 2],
     /// Without one it conducts only heat.
     pub net: Option<NetId>,
+    /// What is in it, if it isn't empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fill: Vec<Fill>,
+}
+
+/// Something that goes along the inside of a barrel, such as solder or the lead of a part.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fill {
+    pub material: MaterialId,
+    /// Square to the axis of the barrel (m²).
+    pub section_m2: f64,
 }
 
 impl Barrel {
+    /// An empty one.
     pub fn round(center: [f64; 2], diameter_m: f64, wall_m: f64, material: MaterialId, layers: [LayerId; 2], net: NetId) -> Self {
-        Self { ends: [center; 2], diameter_m, wall_m, material, layers, net: Some(net) }
+        Self { ends: [center; 2], diameter_m, wall_m, material, layers, net: Some(net), fill: Vec::new() }
     }
 
     pub fn is_slot(&self) -> bool {
@@ -121,6 +133,13 @@ impl Barrel {
         let [a, b] = self.ends;
         let straight = 2.0 * (a[0] - b[0]).hypot(a[1] - b[1]);
         (PI * (self.diameter_m - self.wall_m) + straight) * self.wall_m
+    }
+
+    /// Of the room within its wall, square to its axis (m²).
+    pub fn inner_section_m2(&self) -> f64 {
+        let [a, b] = self.ends;
+        let inner_m = (self.diameter_m - 2.0 * self.wall_m).max(0.0);
+        (0.25 * PI * inner_m + (a[0] - b[0]).hypot(a[1] - b[1])) * inner_m
     }
 }
 
@@ -291,6 +310,19 @@ impl ContinuousScene25d {
         &self.barrels
     }
 
+    /// What conducts along a barrel, each with its section (m²): the wall, then what it is filled with.
+    pub fn along<'a>(&'a self, barrel: &'a Barrel) -> impl Iterator<Item = (&'a Material25d, f64)> {
+        let fill = barrel.fill.iter().map(|fill| (self.material(fill.material), fill.section_m2));
+        std::iter::once((self.material(barrel.material), barrel.section_m2())).chain(fill)
+    }
+
+    /// The part of the current in a barrel that its wall carries at 20 °C. 1 if it is empty.
+    pub fn wall_share(&self, barrel: &Barrel) -> f64 {
+        let wall = self.material(barrel.material).conductivity_s_m * barrel.section_m2();
+        let all: f64 = self.along(barrel).map(|(material, section)| material.conductivity_s_m * section).sum();
+        if all > 0.0 { wall / all } else { 1.0 }
+    }
+
     pub fn ports(&self) -> &[Port] {
         &self.ports
     }
@@ -362,6 +394,11 @@ impl ContinuousScene25d {
             check(is_connected, &|| format!("barrel {index} doesn't go from a sheet to one below it"))?;
             let is_there = has_material(barrel.material) && barrel.net.is_none_or(has_net);
             check(is_there, &|| format!("barrel {index} has a material or a net that isn't there"))?;
+            let is_valid = barrel.fill.iter().all(|fill| has_material(fill.material) && is_positive(fill.section_m2));
+            check(is_valid, &|| format!("barrel {index} is filled with something without a size or a material"))?;
+            let filled: f64 = barrel.fill.iter().map(|fill| fill.section_m2).sum();
+            let has_room = filled <= barrel.inner_section_m2() * (1.0 + 1e-9);
+            check(has_room, &|| format!("barrel {index} has no room for a filling of {filled} m²"))?;
         }
         for resistor in &self.resistors {
             check(is_positive(resistor.resistance_ohm), &|| format!("'{}' can't have {} ohm", resistor.name, resistor.resistance_ohm))?;

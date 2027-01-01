@@ -162,12 +162,23 @@ fn pads_turn_with_their_part_and_have_slots() {
     assert_eq!(names(pad), ["Net/B", "U1", "7"]);
     assert_eq!(names(slot), ["A", "U1", "8"]);
     assert_eq!(copper_at(&board, [13.0, 9.2]).len(), 4);
+    assert!(board.parts_below.is_empty());
 
     let [slot, hole] = board.drills.as_slice() else { panic!("{:?}", board.drills) };
     assert!(is_near(slot.center, [13.0, -10.0]) && slot.plated && (slot.drill_diameter_m - 0.5e-3).abs() < 1e-12);
     let half = slot.slot_half_m.unwrap();
     assert!(half[0].abs() < 1e-9 && (half[1].abs() - 0.5e-3).abs() < 1e-9, "{half:?}");
     assert!(is_near(hole.center, [10.0, -14.0]) && !hole.plated && hole.slot_half_m.is_none());
+}
+
+#[test]
+fn parts_on_the_bottom_are_known() {
+    let part = |name: &str, layer: &str| {
+        format!(r#"(footprint "x" (layer "{layer}") (at 10 10) (property "Reference" "{name}" (at 0 0)))"#)
+    };
+    let board = load(&(part("J1", "F.Cu") + &part("J2", "B.Cu") + &part("", "B.Cu")));
+    assert_eq!(board.parts_below.iter().collect::<Vec<_>>(), ["J2"]);
+    assert_eq!(PcbBoard::from_json(&board.to_json().unwrap()).unwrap().parts_below, board.parts_below);
 }
 
 #[test]

@@ -28,7 +28,9 @@ class Place:
 
     @staticmethod
     def pin(name: str) -> Place:
-        """All pads of a pin, such as `U4.29`, as `PcbBoard.net_pins` has them. Just the `str` means the same."""
+        """All pads of a pin, such as `U4.29`, as `PcbBoard.net_pins` has them. Just the `str` means the same. Where a pin goes
+        through the board, that is the pad on the side of its part, and the current gets to the other layers through the
+        hole."""
     @staticmethod
     def part(name: str) -> Place:
         """All pads of a part, such as `U4`, for its heat. They are of several nets, so no current can go in there."""
@@ -191,6 +193,7 @@ class PowerConfig:
         parts: Sequence[SeriesPart] = (),
         cell_m: float = 0.1e-3,
         plating_m: float = 20e-6,
+        has_soldered_pins: bool = True,
         heat: HeatConfig | None = ...,
         limits: Limits = ...,
         method: Method | None = None,
@@ -204,6 +207,7 @@ class PowerConfig:
         *,
         cell_m: float = 0.1e-3,
         plating_m: float = 20e-6,
+        has_soldered_pins: bool = True,
         heat: HeatConfig | None = ...,
         limits: Limits = ...,
         method: Method | None = None,
@@ -217,6 +221,7 @@ class PowerConfig:
         parts: Sequence[SeriesPart] = ...,
         cell_m: float = ...,
         plating_m: float = ...,
+        has_soldered_pins: bool = ...,
         heat: HeatConfig | None = ...,
         limits: Limits = ...,
         method: Method | None = ...,
@@ -233,7 +238,10 @@ class PowerConfig:
         """The cells for the current. A gap in the copper of a net that is narrower than 1.42 of them may be bridged."""
     @property
     def plating_m(self) -> float:
-        """Thickness of the copper in the vias."""
+        """Thickness of the copper in the vias and the holes of pins, around the finished hole."""
+    @property
+    def has_soldered_pins(self) -> bool:
+        """Whether the holes of pins are filled with solder and a lead, which then carry most of the current."""
     @property
     def heat(self) -> HeatConfig | None:
         """`None` leaves out the temperature. All copper is then at 20 °C."""
@@ -358,18 +366,22 @@ class ViaResult:
     @property
     def position_m(self) -> tuple[float, float]: ...
     @property
-    def drill_diameter_m(self) -> float: ...
+    def drill_diameter_m(self) -> float:
+        """Of the finished hole, within the plating."""
+    @property
+    def wall_share(self) -> float:
+        """The part of the current that its copper carries. The rest is in the solder and the lead of a pin. 1 for a via."""
     @property
     def current_a(self) -> float:
         """Between the two layers where it carries the most. 0 without `stretches`."""
     @property
-    def limit_a(self) -> float: ...
+    def limit_a(self) -> float:
+        """Of the whole hole. The copper alone may carry `wall_share` of it."""
     @property
     def power_w(self) -> float: ...
     @property
     def stretches(self) -> list[Stretch]:
-        """From the top. Those between layers whose pads a port or a part joins are left out, as solder and the lead carry
-        the current there too."""
+        """From the top. Those between layers that contacts join into one node are left out."""
     @property
     def temperature_c(self) -> float | None:
         """`None` without `PowerConfig.heat`."""

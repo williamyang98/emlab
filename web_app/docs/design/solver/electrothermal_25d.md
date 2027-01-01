@@ -69,7 +69,9 @@ better it conducts.*
   at the angle $\varphi$. With straight strips instead, the result would depend on the size of the cells.
 - **A barrel is one node on each sheet, and a pad is one for the current**, as solder and the lead of the part carry it across. All pads on one side of a port are
   one node together.
-- **Between two sheets, a barrel is one resistor**, with the length and the section of its wall.
+- **Between two sheets, a barrel is one resistor**, with the length and the section of its wall. Solder and a lead in it are side by side
+  with the wall (`Barrel::fill`), so their $\sigma A$ add up, and for the heat their $k A$. This takes the whole rim to have one voltage. If all current comes
+  from one side, it evens out within about a radius down the hole, which leaves out 0.1 mΩ at each end of a via of 0.3 mm and 0.2 mΩ at one of 1 mm.
 - **Narrow gaps can close.** Within a net, a gap has to be wider than 1.42 cells, the diagonal of one. `Mesher25d::bridged_gaps` finds
   those that aren't. Two nets never touch, as each has nodes of its own.
 

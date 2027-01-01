@@ -19,6 +19,17 @@ impl Material25d {
         Self { name: "Copper".into(), conductivity_s_m: 5.8e7, resistance_per_k: 0.00393, heat_w_mk: [385.0; 2] }
     }
 
+    /// Solder without lead, as SAC305: 13.2 µΩ·cm and 58.7 W/mK.
+    pub fn solder() -> Self {
+        Self { name: "Solder".into(), conductivity_s_m: 7.6e6, resistance_per_k: 0.0045, heat_w_mk: [58.7; 2] }
+    }
+
+    /// Of which the pins of many connectors are made. Copper conducts more than three times as well, and steel about half as
+    /// well.
+    pub fn brass() -> Self {
+        Self { name: "Brass".into(), conductivity_s_m: 1.6e7, resistance_per_k: 0.0015, heat_w_mk: [120.0; 2] }
+    }
+
     pub fn insulator(name: impl Into<String>, through_w_mk: f64, along_w_mk: f64) -> Self {
         Self { name: name.into(), conductivity_s_m: 0.0, resistance_per_k: 0.0, heat_w_mk: [through_w_mk, along_w_mk] }
     }

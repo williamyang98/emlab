@@ -530,7 +530,7 @@ impl PcbImportPage {
     pub(super) fn via_text(&self, via: usize) -> Option<String> {
         let via = self.power.solved.as_ref()?.results.vias.get(via)?;
         let mut text = if via.is_joined() {
-            "Hole of a pin".to_owned()
+            "Joined on all layers".to_owned()
         } else {
             format!("{} of {} allowed", milli(via.current_a, "A"), milli(via.limit_a, "A"))
         };
@@ -697,7 +697,7 @@ impl PcbImportPage {
 
     fn limits_panel_ui(&mut self, ui: &mut egui::Ui) {
         ui::folded_panel(ui, "pcb_power:limits", "Limits", |ui| {
-            let PowerConfig { limits, plating_m, .. } = &mut self.power.settings;
+            let PowerConfig { limits, plating_m, has_soldered_pins, .. } = &mut self.power.settings;
             let help = "The hottest place of the board may reach this. Usual FR-4 softens from about 130 °C.";
             let field = DragValue::new(&mut limits.temperature_c).speed(0.5).range(0.0..=300.0).suffix(" °C");
             ui::setting_row(ui, "Max temperature", help, |ui| ui.add(field));
@@ -711,12 +711,15 @@ impl PcbImportPage {
             if ui::setting_row(ui, "Max drop", help, |ui| ui.add(field)).changed() {
                 limits.drop_v = (drop_mv > 0.0).then_some(1e-3 * drop_mv);
             }
-            let help = "The thickness of the copper in the vias. Most board makers plate 18 to 25 µm.";
+            let help = "The thickness of the copper in the vias and the holes of pins. Most board makers plate 18 to 25 µm.";
             let mut plating_um = 1e6 * *plating_m;
             let field = DragValue::new(&mut plating_um).speed(0.2).range(5.0..=100.0).suffix(" µm");
             if ui::setting_row(ui, "Via plating", help, |ui| ui.add(field)).changed() {
                 *plating_m = 1e-6 * plating_um;
             }
+            let help = "The holes of pins are filled with solder and a lead of brass, which carry most of the current. Without it \
+                        they are as empty as a via. This is for holes of 0.5 to 2 mm with a pad of a part at both ends, but not for those that cool a chip.";
+            ui::checkbox(ui, has_soldered_pins, "Solder in the holes of pins").on_hover_text(help);
         });
     }
 

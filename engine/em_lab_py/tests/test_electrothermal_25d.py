@@ -167,6 +167,18 @@ def test_a_barrel_is_one_resistor() -> None:
     assert stretch.resistance_ohm == pytest.approx(scene.distance_m(0, 2) / (5.8e7 * barrel.section_m2))
 
 
+def test_a_barrel_can_be_filled() -> None:
+    scene, _, _ = two_sheets()
+    (empty,) = scene.barrels
+    assert empty.fill == [] and empty.inner_section_m2 == pytest.approx(math.pi / 4 * (0.26 * MM) ** 2)
+    filled = empty.replace(fill=[(Material25d.solder(), empty.inner_section_m2)])
+    assert scene.add_barrel(filled) == 1
+    assert scene.barrels[1] == filled and scene.barrels[1].fill[0][0] == Material25d.solder()
+    scene.add_barrel(empty.replace(fill=[(Material25d.brass(), 2 * empty.inner_section_m2)]))
+    with pytest.raises(ValueError, match="no room"):
+        Mesher25d().mesh(scene)
+
+
 def test_a_scene_can_be_read_and_changed() -> None:
     scene, port, _ = two_sheets()
     assert scene.nets == ["net"]

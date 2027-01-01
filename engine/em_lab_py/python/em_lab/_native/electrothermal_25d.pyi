@@ -34,6 +34,12 @@ class Material25d:
     @staticmethod
     def copper() -> Material25d: ...
     @staticmethod
+    def solder() -> Material25d:
+        """Without lead, as SAC305."""
+    @staticmethod
+    def brass() -> Material25d:
+        """Of which the pins of many connectors are made."""
+    @staticmethod
     def fr4() -> Material25d:
         """Conducts heat better along the board, where the glass fibres help."""
     @staticmethod
@@ -106,6 +112,7 @@ class Barrel:
         *,
         material: Material25d = ...,
         ends: tuple[Point, Point] = ...,
+        fill: Sequence[tuple[Material25d, float]] = (),
     ) -> Barrel:
         """Of copper unless there is a `material`. For a slot, `ends` are the middles of its two round ends, and count instead of
         `center`."""
@@ -119,6 +126,7 @@ class Barrel:
         layers: tuple[int, int] = ...,
         net: str | None = ...,
         material: Material25d = ...,
+        fill: Sequence[tuple[Material25d, float]] = ...,
     ) -> Barrel:
         """A copy with the given fields changed."""
     @property
@@ -139,8 +147,14 @@ class Barrel:
     @property
     def material(self) -> Material25d: ...
     @property
+    def fill(self) -> list[tuple[Material25d, float]]:
+        """What goes along its inside, such as solder or the lead of a part, each with its section (m²)."""
+    @property
     def section_m2(self) -> float:
         """Of its wall, square to its axis."""
+    @property
+    def inner_section_m2(self) -> float:
+        """Of the room within its wall, which is how much can be filled."""
     def __eq__(self, other: object, /) -> bool: ...
 
 

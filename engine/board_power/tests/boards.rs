@@ -1,5 +1,7 @@
 //! Boards made up for this, whose results can be worked out by hand.
 
+use std::f64::consts::PI;
+
 use board_power::{
     BoardScene, Drive, HeatConfig, HeatSource, JoinedBy, Limits, Method, Place, Port, PortResult, PowerConfig, PowerError, PowerMesh, PowerResults,
     Problem, SeriesPart, Side, analyze, mesh,
@@ -308,31 +310,119 @@ fn a_via_is_one_resistor_for_each_dielectric() {
     assert!(via.stretches.iter().all(|s| (s.current_a - 1.0).abs() < 1e-6), "all of it goes down: {via:?}");
 }
 
-/// As in a KiCad file, where a pin has a pad on every layer. Gerber files often have only the two outer ones.
-#[test]
-fn the_hole_of_a_pin_has_no_current_of_its_own() {
-    let mut board = bare([20.0, 5.0]);
-    for (at, layer) in board.layers.iter_mut().enumerate() {
-        layer.features.push(pad(("J1", "1"), [0.0, 2.0], [1.0, 3.0], "SIG"));
-        if at < 2 {
-            layer.features.push(pad(("J1", "2"), [19.0, 2.0], [20.0, 3.0], "SIG"));
-        }
-        if at == 0 || at == 3 {
-            layer.features.push(CopperFeature::rect_pour([0.0, 2.0 * MM], [20.0 * MM, 3.0 * MM], "SIG"));
+/// Two strips of 2 mm, at the top and the bottom, and a connector with a pin through both at each end. Its pads are on
+/// `layers`.
+fn two_strips(layers: &[usize]) -> PcbBoard {
+    let mut board = bare([30.0, 6.0]);
+    for at in [0, 3] {
+        board.layers[at].features.push(CopperFeature::rect_pour([0.0, 2.0 * MM], [30.0 * MM, 4.0 * MM], "SIG"));
+    }
+    for &at in layers {
+        for (pin, x) in [("1", 0.0), ("2", 28.0)] {
+            board.layers[at].features.push(pad(("J1", pin), [x, 2.0], [x + 2.0, 4.0], "SIG"));
         }
     }
-    board.drills = vec![via(0.5, 2.5, "SIG"), via(19.5, 2.5, "SIG")];
-    let results = analyze(&board, &PowerConfig::inject(1.0, Place::pin("J1.1"), Place::pin("J1.2"))).unwrap();
-    let of = |drill: usize| results.vias.iter().find(|via| via.drill == Some(drill)).unwrap();
-    let (on_all, on_two) = (of(0), of(1));
-    assert!(on_all.is_joined() && on_all.current_a == 0.0);
-    assert!(on_all.temperature_c.is_some(), "the hole is still there for the heat");
-    // Only the two upper pads are one node. What the lowest layer carries comes up through the rest of the hole
-    assert!(!on_two.is_joined());
-    assert_eq!(on_two.stretches.iter().map(|stretch| stretch.rows).collect::<Vec<_>>(), [[2, 4], [4, 6]]);
-    let strip_ohm = 18.0 * PER_SQUARE;
-    let hole_ohm: f64 = on_two.stretches.iter().map(|stretch| stretch.resistance_ohm).sum();
-    is_near(on_two.current_a, strip_ohm / (2.0 * strip_ohm + hole_ohm), 0.03, "current in the lower part");
+    board.drills = [1.0, 29.0].map(|x| DrillHole { drill_diameter_m: 1.0 * MM, ..via(x, 3.0, "SIG") }).into();
+    board
+}
+
+/// KiCad files have the pads of such a pin on every layer, and Gerber files often only the two outer ones.
+#[test]
+fn a_pin_is_a_barrel_with_solder_and_a_lead() {
+    let config = PowerConfig::inject(2.0, Place::pin("J1.1"), Place::pin("J1.2"));
+    let [kicad, gerber] = [&[0, 1, 2, 3][..], &[0, 3]].map(|layers| analyze(&two_strips(layers), &config).unwrap());
+    is_near(kicad.resistance_ohm(0), gerber.resistance_ohm(0), 1e-4, "ohms with pads on all layers");
+    is_balanced(&kicad, &config, 0.0);
+
+    let (top, bottom) = (0, 6);
+    let depth = {
+        let scene = BoardScene::new(&two_strips(&[0, 3]), &config).unwrap().scene;
+        scene.distance_m(electrothermal_25d::LayerId(top), electrothermal_25d::LayerId(bottom))
+    };
+    // The plating is around the hole, and the lead is 0.25 mm thinner than it
+    let (hole, lead) = (0.25 * PI * MM * MM, 0.25 * PI * (0.75 * MM).powi(2));
+    let wall_s = 5.8e7 * PI * 1.02 * MM * 20e-6;
+    let filled_s = wall_s + 1.6e7 * lead + 7.6e6 * (hole - lead);
+    let ohms = |results: &PowerResults| results.vias[0].stretches.iter().map(|s| s.resistance_ohm).sum::<f64>();
+    let cold = PowerConfig { heat: None, ..config.clone() };
+    let empty = PowerConfig { has_soldered_pins: false, ..cold.clone() };
+    let [filled, empty] = [&cold, &empty].map(|config| analyze(&two_strips(&[0, 1, 2, 3]), config).unwrap());
+    is_near(ohms(&filled), depth / filled_s, 1e-6, "a filled hole");
+    is_near(ohms(&empty), depth / wall_s, 1e-6, "an empty hole");
+    for results in [&filled, &empty] {
+        assert_eq!(results.vias.len(), 2);
+        for via in &results.vias {
+            assert!(!via.is_joined() && (via.drill_diameter_m - MM).abs() < 1e-9);
+            assert_eq!(via.stretches.iter().map(|s| s.rows).collect::<Vec<_>>(), [[0, 2], [2, 4], [4, 6]]);
+        }
+    }
+    // The way through the lower strip is the same strip and two holes, whatever is in them
+    let lower_ohm = |results: &PowerResults| results.ports[0].voltage_v / results.vias[0].current_a;
+    is_near(lower_ohm(&empty) - lower_ohm(&filled), 2.0 * (ohms(&empty) - ohms(&filled)), 1e-3, "what the filling saves");
+    assert!((0.9..1.0).contains(&filled.vias[0].current_a), "nearly half of it goes down: {:?}", filled.vias[0]);
+    // The limit is that of the copper, which has only a part of the current
+    let (a, b) = (&filled.vias[0], &empty.vias[0]);
+    assert_eq!(b.wall_share, 1.0);
+    is_near(a.wall_share, wall_s / filled_s, 1e-9, "share of the copper");
+    is_near(a.limit_a * a.wall_share, b.limit_a, 1e-9, "limit of the copper");
+}
+
+#[test]
+fn current_comes_in_on_the_side_of_the_part() {
+    let config = PowerConfig { heat: None, ..PowerConfig::inject(2.0, Place::pin("J1.1"), Place::pin("J1.2")) };
+    let down = |board: &PcbBoard| {
+        let results = analyze(board, &config).unwrap();
+        results.vias.iter().find(|via| via.drill == Some(0)).unwrap().stretches[0].current_a
+    };
+    let mut board = two_strips(&[0, 1, 2, 3]);
+    let from_top = down(&board);
+    assert!(from_top > 0.8, "{from_top} A");
+    board.parts_below.insert("J1".into());
+    is_near(down(&board), -from_top, 1e-4, "from the bottom");
+    // A pad that is only at the bottom tells it too, if the file doesn't
+    board.parts_below.clear();
+    board.layers[3].features.push(pad(("J1", "3"), [10.0, 0.0], [11.0, 1.0], "GND"));
+    is_near(down(&board), -from_top, 1e-4, "with a pad at the bottom");
+}
+
+/// Neither the vias in a large pad nor the hole of a screw has a lead in it.
+#[test]
+fn only_holes_of_leads_are_filled() {
+    let is_filled = |diameter: f64| {
+        let mut board = two_strips(&[0, 1, 2, 3]);
+        board.drills.iter_mut().for_each(|hole| hole.drill_diameter_m = diameter * MM);
+        let config = PowerConfig::inject(1.0, Place::pin("J1.1"), Place::pin("J1.2"));
+        !BoardScene::new(&board, &config).unwrap().scene.barrels()[0].fill.is_empty()
+    };
+    assert_eq!([0.3, 0.5, 1.0, 2.0, 3.2].map(is_filled), [false, true, true, true, false]);
+    // So are those that share a pad of a part, as below a chip that they cool
+    let mut board = two_strips(&[0, 1, 2, 3]);
+    board.drills.push(via(1.0, 2.2, "SIG"));
+    let config = PowerConfig::inject(1.0, Place::pin("J1.1"), Place::pin("J1.2"));
+    let scene = BoardScene::new(&board, &config).unwrap().scene;
+    assert_eq!([0, 1].map(|k| scene.barrels()[k].fill.len()), [0, 2]);
+    // And one in the pad for the surface below a chip
+    let mut board = two_strips(&[0, 1, 2, 3]);
+    board.layers[0].features.push(pad(("J1", "1"), [0.0, 1.0], [3.0, 5.0], "SIG"));
+    let scene = BoardScene::new(&board, &config).unwrap().scene;
+    assert_eq!([0, 1].map(|k| scene.barrels()[k].fill.len()), [0, 2]);
+    // One beside the pads is a via
+    let mut board = two_strips(&[0, 3]);
+    board.drills[0].center = [15.0 * MM, 3.0 * MM];
+    let scene = BoardScene::new(&board, &config).unwrap().scene;
+    assert_eq!([0, 1].map(|k| scene.barrels()[k].fill.len()), [0, 2]);
+}
+
+/// Spots on every layer of a hole are one node, so nothing tells how much goes through it.
+#[test]
+fn a_hole_that_contacts_join_has_no_current_of_its_own() {
+    let board = two_strips(&[0, 1, 2, 3]);
+    let ends = [0, 2, 4, 6].map(|row| spot(1.0, 3.0, row));
+    let port = Port { plus: ends.into(), ..PowerConfig::inject(1.0, Place::pin("J1.1"), Place::pin("J1.2")).ports.remove(0) };
+    let results = analyze(&board, &PowerConfig { ports: vec![port], ..PowerConfig::default() }).unwrap();
+    let hole = results.vias.iter().find(|via| via.drill == Some(0)).unwrap();
+    assert!(hole.is_joined() && hole.current_a == 0.0);
+    assert!(hole.temperature_c.is_some(), "it is still there for the heat");
 }
 
 /// 20 mm wide, with a strip of 1 mm for each of `nets`, 35 squares from `A1` to `B1` and so on. The first is ground.

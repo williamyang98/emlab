@@ -130,7 +130,7 @@ impl ThermalMesh {
                 post_barrels.push(id);
                 if level > level_of[first] {
                     let length = levels[level].depth_m - levels[level - 1].depth_m;
-                    let conductance = scene.material(barrel.material).heat_w_mk[0] * barrel.section_m2() / length;
+                    let conductance = scene.along(barrel).map(|(material, section)| material.heat_w_mk[0] * section).sum::<f64>() / length;
                     links.push(PostLink { posts: [posts.len() - 2, posts.len() - 1], conductance });
                 }
             }
