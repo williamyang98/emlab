@@ -8,7 +8,7 @@
 //! - [`guide`] leads the user through steps, and tells when each is done.
 //! - [`proposal`] applies the values that a model suggests, once the user agrees, and takes them back.
 //! - [`mcp`] is the program that speaks to the model: MCP over stdin and stdout. [`link`] joins it to the app.
-//! - [`server`] is the side of the app: who is connected, and what they call. [`memory`] keeps several agents apart.
+//! - [`server`] is the side of the app: who is connected, and what they call. `memory` keeps several agents apart.
 //! - [`window`] shows that to the user, with a switch, and how to connect.
 //!
 //! @design(assistant)

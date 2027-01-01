@@ -1,5 +1,5 @@
 //! What the user sees of the agents: a robot in the bar of the app, and a window with a switch, who is connected, how to
-//! connect, and what was called. Agents see neither, see [`AGENTS`].
+//! connect, and what was called. Agents see neither, see `outline::AGENTS`.
 //!
 //! @design(assistant#in-the-app)
 
