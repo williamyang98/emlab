@@ -26,6 +26,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, which can run in the background as a job of `job_pool` |
 | `engine/sparse_cholesky` | Sparse Cholesky factorisation on one thread, which solvers keep to solve with many times |
+| `engine/multigrid` | Solves large networks of resistors or other conductances by multigrid, in little memory and on several threads |
 | `engine/electrothermal_25d` | The 2.5D solver for direct current and heat in stacked thin layers of copper that vias join, on the CPU. Its scene is declared in metres and knows no boards |
 | `engine/planar_shapes` | Flat shapes, such as traces, pads and polygons with holes, and where a line crosses them |
 | `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |

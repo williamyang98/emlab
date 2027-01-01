@@ -121,7 +121,7 @@ The page has one tab for each tool: Importer, Trace Impedance, [DC Power](./anal
 (`tools.rs`), and a click on a tool opens the tab that was last open there. All of them share one board view and the tabs beside it (`board_tabs_ui`), so the zoom
 and the visible layers stay the same.
 
-- **`Search`** (`page/search.rs`) finds nets, components, vias and holes, ports, and single pieces of copper. It has the search box and query of the 3D workbench (`ui::search_box`, `ui::SearchQuery`). A list of everything on the board is made once, when the board is loaded.
+- **`Search`** (`search.rs`) finds nets, components, vias and holes, ports, and single pieces of copper. It has the search box and query of the 3D workbench (`ui::search_box`, `ui::SearchQuery`). A list of everything on the board is made once, when the board is loaded.
 - **Only one thing is highlighted** (`Highlight`): one or more nets, or a component. The rest of the board is see-through (`FADED` in `highlight.rs`), so that no layer covers it, and labels of other pads are hidden, in 2D and 3D. In 2D it is drawn over all layers, except for its pours, which stay below what is cut out of them.
 - **In Trace Impedance the chosen net or pair is highlighted**, unless something else is picked in the search. `Highlight Chosen Trace` in the Layers tab turns that off. DC Power does the same with its net, until a map covers it.
 - A via or piece of copper that is picked also has a frame, because its whole net is highlighted.

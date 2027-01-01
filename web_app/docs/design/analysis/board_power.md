@@ -48,8 +48,8 @@ into it at the minus side. Either its voltage or its current is known, and the o
 - **A voltage and a current ask the same of one port alone**, as twice the current has twice the voltage. With several ports they
   differ: a supply holds its voltage whatever flows, and a load takes its current whatever voltage is left.
 - **Each side has one or more pins**, which are on one net. They have the same voltage, since the part joins them. How they
-  share the current is a result. A chip on the Olimex board sends 0.5 A back through four ground pins, which carry 18, 247, 26 and
-  208 mA.
+  share the current is a result. A chip on the Olimex board sends 0.5 A back through four ground pins, which carry 21, 276, 27 and
+  176 mA.
 - **A port isn't a wave port.** At DC no field carries the power between a trace and its plane, so a port needs no gap and no
   reference plane, only two places on copper.
 - **Every supply has its voltage between its own sides.** Two supplies on one ground each hold their own, even if the ground

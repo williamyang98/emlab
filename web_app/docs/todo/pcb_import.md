@@ -14,7 +14,7 @@ calculates the impedance along a trace. How that works is in [Trace Impedance](.
 
 - **Show the cross-section beside the board.** Moving along the trace and looking at the field means switching tabs.
   The timeline is on both. Where: `impedance_tab_ui` in
-  `page/impedance.rs` and `field_view_ui` in `page/field_view.rs`. Done when a click on the trace updates a small field view on the
+  `engine/page_pcb/src/impedance.rs` and `field_view_ui` in `field_view.rs` beside it. Done when a click on the trace updates a small field view on the
   Viewer tab, and the Cross-Section tab is no longer needed.
 - **3D Sim doesn't simulate.** It only makes the scene of a crop and its mesh, and has no ports, run or results. Where: `engine/page_pcb/src/fdtd.rs`.
   `Trace3dScene` in `engine/pcb_import/src/trace_3d.rs` already has the ports of a trace. Done when a trace can be simulated there and compared with its
