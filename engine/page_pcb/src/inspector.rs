@@ -1,4 +1,4 @@
-//! The Board Inspector tab: netlist, stackup, and details of what is selected.
+//! The Importer: netlist, stackup, and details of what is selected.
 
 use electrostatic_2d_ui::sub_tab_bar;
 use pcb_stackup::{StackupLayerKind, ui::compact_stackup_list_ui};

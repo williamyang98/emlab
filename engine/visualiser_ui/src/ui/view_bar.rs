@@ -133,6 +133,8 @@ pub struct ViewBar<'a, V> {
     tabs: &'a [ViewTab<V>],
     has_theme_picker: bool,
     has_pcb_palette: bool,
+    /// Whether the view has a tab of its own for the profiler. `None` if that tab is in this bar.
+    profiler_below: Option<bool>,
 }
 
 /// Draws the contents of a bar, and tells them whether their full size is wider than `available`. They return the
@@ -169,7 +171,7 @@ struct Fit {
 impl<'a, V: Copy + PartialEq> ViewBar<'a, V> {
     /// `id` must be unique in the page.
     pub fn new(id: &'static str, tabs: &'a [ViewTab<V>]) -> Self {
-        Self { id, tabs, has_theme_picker: false, has_pcb_palette: false }
+        Self { id, tabs, has_theme_picker: false, has_pcb_palette: false, profiler_below: None }
     }
 
     /// Adds the theme picker, for a page without an app bar above it.
@@ -181,6 +183,13 @@ impl<'a, V: Copy + PartialEq> ViewBar<'a, V> {
     /// Adds the choice of PCB colours, for a page that draws the layers of a board.
     pub fn pcb_palette(mut self, is_shown: bool) -> Self {
         self.has_pcb_palette = is_shown;
+        self
+    }
+
+    /// Leaves out the profiler's tab, for a page whose tabs each have a row of tabs below. `is_in_view` is whether the
+    /// row of the view that shows has it. The page then shows and hides the profiler itself.
+    pub fn profiler_below(mut self, is_in_view: bool) -> Self {
+        self.profiler_below = Some(is_in_view);
         self
     }
 
@@ -250,12 +259,18 @@ impl<'a, V: Copy + PartialEq> ViewBar<'a, V> {
         is_narrow: bool,
     ) -> Option<V> {
         let has_profiler = profiler.showing();
+        let is_over_view = has_profiler && self.profiler_below != Some(true);
         let mut picked = None;
         for tab in self.tabs {
-            if tab.show(ui, !has_profiler && tab.id == view, is_narrow).clicked() {
+            if tab.show(ui, !is_over_view && tab.id == view, is_narrow).clicked() {
                 picked = Some(tab.id);
-                profiler.show(false);
             }
+        }
+        if self.profiler_below.is_some() {
+            return picked;
+        }
+        if picked.is_some() {
+            profiler.show(false);
         }
         let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
         let profiler_tab = ViewTab {

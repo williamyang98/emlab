@@ -51,7 +51,7 @@ pub use network::Grid;
 pub use operating_point::{Cooling, Drive, OperatingPoint};
 pub use planar_shapes::PlanarShape;
 pub use results::{
-    BarrelState, Hottest, JoinedBy, PortState, Resistor, Resistors, SheetMap, SideState, Solution25d, Stretch, Temperatures,
+    BarrelState, HeatSheet, Hottest, JoinedBy, PortState, Resistor, Resistors, SheetMap, SideState, Solution25d, Stretch, Temperatures,
 };
 pub use scene::{
     Barrel, BarrelId, Contact, ContinuousScene25d, HeatSource, HeatSourceId, Layer, LayerId, Material25d, MaterialId, NetId,

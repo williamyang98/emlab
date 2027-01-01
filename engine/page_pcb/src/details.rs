@@ -4,7 +4,7 @@
 
 use visualiser_ui::ui::{self, Tone, icons};
 
-use super::{PageSubTab, PcbImportPage, impedance::Picked};
+use super::{PcbImportPage, Tool, ToolTab, impedance::Picked};
 use pcb_import::{PlaneGapResult, SliceResult, ViaJumpResult, ViaPart, ViaPartKind};
 
 /// So that what is below it doesn't move with every step along the trace.
@@ -26,7 +26,7 @@ impl PcbImportPage {
         };
         ui::title_bar(ui, title, |ui| {
             let button = ui.button("Show field");
-            is_field_wanted = button.on_hover_text("Shows its fields in 2D Cross-Section").clicked();
+            is_field_wanted = button.on_hover_text("Shows its fields on the Cross-Section tab").clicked();
         });
         ui::panel_body(ui, |ui| {
             ui.set_min_height(MIN_HEIGHT);
@@ -47,7 +47,7 @@ impl PcbImportPage {
             }
         });
         if is_field_wanted {
-            self.sub_tab = PageSubTab::Slice2d;
+            self.open_tab(Tool::Trace, ToolTab::CrossSection);
         }
     }
 }

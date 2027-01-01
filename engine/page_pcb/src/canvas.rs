@@ -11,9 +11,8 @@ use super::{
     draw::{BoardColors, draw_label_pill},
 };
 use crate::highlight::Highlight;
-use pcb_import::{BoardCrop3d, extract_trace_path};
 
-/// With less room above the board, the maps of the Power tab are in a list.
+/// With less room above the board, the maps of the power are in a list.
 const ROOM_FOR_MAPS: f32 = 720.0;
 
 impl PcbImportPage {
@@ -56,10 +55,11 @@ impl PcbImportPage {
         let colors = BoardColors::of_ui(ui);
         let highlight = self.shown_highlight();
         let is_3d = self.canvas.is_3d();
-        let is_cropping = self.crop_mode && tab == BoardTab::Inspector;
+        let is_cropping = self.crop_mode && tab == BoardTab::Crop;
+        let is_power = matches!(tab, BoardTab::Power | BoardTab::PowerMesh);
         let volumes = if tab == BoardTab::Trace && is_3d { self.via_volumes(&colors) } else { Vec::new() };
-        let pictured = (tab == BoardTab::Power).then(|| self.pictured_power(ui)).flatten();
-        let vias = if tab == BoardTab::Power { self.via_paints(ui) } else { BTreeMap::new() };
+        let pictured = is_power.then(|| self.pictured_power(ui)).flatten();
+        let vias = if is_power { self.via_paints(ui) } else { BTreeMap::new() };
         let on_board = OnBoard {
             highlight: &highlight,
             maps: pictured.as_ref().map(|pictured| &pictured.maps),
@@ -73,7 +73,7 @@ impl PcbImportPage {
 
         let name = if is_3d { "Board in 3D" } else { "Board in 2D" };
         ui::describe_view(ui, &frame.response, name, || {
-            let power = if tab == BoardTab::Power { self.power_description() } else { String::new() };
+            let power = if is_power { self.power_description() } else { String::new() };
             self.board_description(&highlight) + &power
         });
         let (painter, view) = (&frame.painter, &frame.view);
@@ -85,9 +85,18 @@ impl PcbImportPage {
         let hint = match tab {
             BoardTab::Inspector => {
                 if !is_3d {
-                    self.ruler_and_crop_ui(&frame, &colors);
+                    self.ruler_ui(&frame, &colors);
                 }
                 if clicked && (is_3d || !self.measure_mode) {
+                    self.apply_inspector_click();
+                }
+                self.short_hover_tag().filter(|_| is_3d)
+            }
+            BoardTab::Crop => {
+                if !is_3d {
+                    self.crop_ui(&frame, &colors);
+                }
+                if clicked {
                     self.apply_inspector_click();
                 }
                 self.short_hover_tag().filter(|_| is_3d)
@@ -100,7 +109,7 @@ impl PcbImportPage {
                 }
                 hint
             }
-            BoardTab::Power => self.power_on_board_ui(ui, &frame, &colors, clicked),
+            BoardTab::Power | BoardTab::PowerMesh => self.power_on_board_ui(ui, &frame, &colors, clicked),
         };
         if let Some(at) = frame.response.hover_pos()
             && let Some(hint) = hint
@@ -110,7 +119,7 @@ impl PcbImportPage {
     }
 
     fn board_tools_ui(&mut self, ui: &mut egui::Ui, tab: BoardTab) {
-        let (is_inspector, is_trace) = (tab == BoardTab::Inspector, tab == BoardTab::Trace);
+        let is_trace = tab == BoardTab::Trace;
         let is_3d = self.canvas.is_3d();
         let side = if is_3d {
             "3D View"
@@ -137,9 +146,13 @@ impl PcbImportPage {
                 gap(ui);
                 self.map_picker_ui(ui, has_room);
             }
+            if tab == BoardTab::PowerMesh {
+                gap(ui);
+                self.network_picker_ui(ui);
+            }
             gap(ui);
             if is_3d {
-                // The maps take up the room on the Power tab, and the axes on the board do the same
+                // The maps of the power take up the room, and the axes on the board do the same
                 if tab != BoardTab::Power {
                     if ui.button("Side").clicked() {
                         self.canvas.preview3d.set_side();
@@ -196,72 +209,26 @@ impl PcbImportPage {
                 {
                     self.canvas.flip_bottom = !self.canvas.flip_bottom;
                 }
-                if is_inspector {
-                    let btn = ui
+                if tab == BoardTab::Inspector {
+                    let ruler = ui
                         .selectable_label(self.measure_mode, "Ruler")
                         .on_hover_text("Click two points on the 2D board to measure distance");
-                    if btn.clicked() {
+                    if ruler.clicked() {
                         self.measure_mode = !self.measure_mode;
-                        if self.measure_mode {
-                            self.crop_mode = false;
-                        } else {
-                            self.measure_start = None;
-                            self.measure_end = None;
-                        }
+                        (self.measure_start, self.measure_end) = (None, None);
                     }
-                    let crop_btn = ui
-                        .selectable_label(self.crop_mode, "Crop 3D")
-                        .on_hover_text(
-                            "Drag a rectangle on the 2D board to crop a subsection for 3D FDTD",
-                        );
-                    if crop_btn.clicked() {
-                        self.crop_mode = !self.crop_mode;
-                        if self.crop_mode {
-                            self.measure_mode = false;
-                        }
-                    }
-                    if self.crop_mode {
-                        if let Highlight::Nets(nets) = &self.highlight
-                            && let [net] = nets.as_slice()
-                            && ui
-                                .button("Net")
-                                .on_hover_text(format!("Crop tightly around net '{net}'"))
-                                .clicked()
-                            && let Ok(path) = extract_trace_path(&self.board, net, None, None)
-                            && let Ok(c) = BoardCrop3d::around_path(&path, 1.5e-3)
-                        {
-                            self.crop_rect_m = Some((
-                                [c.x_range_m.0, c.y_range_m.0],
-                                [c.x_range_m.1, c.y_range_m.1],
-                            ));
-                        }
-                        if ui
-                            .button("Full")
-                            .on_hover_text("Set crop box to full board bounds")
-                            .clicked()
-                        {
-                            self.crop_rect_m = self.board.bounds_m();
-                        }
-                        if self.crop_rect_m.is_some()
-                            && ui
-                                .add(
-                                    ui::filled_button("Send to 3D FDTD"),
-                                )
-                                .on_hover_text(
-                                    "Lower this crop window into a 3D FDTD scene and open the 3D FDTD tab",
-                                )
-                                .clicked()
-                        {
-                            self.pending_send_to_fdtd = true;
-                        }
-                    }
+                }
+                if tab == BoardTab::Crop {
+                    let help = "Drag a rectangle on the board to choose the part to simulate. Otherwise dragging moves the board, \
+                                as it always does with the right mouse button.";
+                    ui.toggle_value(&mut self.crop_mode, "Draw crop").on_hover_text(help);
                 }
             }
         });
     }
 
-    /// Measures between two points, and chooses the part of the board for a 3D simulation.
-    fn ruler_and_crop_ui(&mut self, frame: &CanvasFrame, colors: &BoardColors) {
+    /// Measures between two points.
+    fn ruler_ui(&mut self, frame: &CanvasFrame, colors: &BoardColors) {
         let CanvasFrame { response: resp, painter, view, .. } = frame;
         let at = |[x, y]: [f64; 2]| view.project([x, y, 0.0]).unwrap_or_default();
         if self.measure_mode
@@ -299,10 +266,13 @@ impl PcbImportPage {
             );
         }
 
-        if !self.crop_mode {
-            return;
-        }
-        let pointer = resp.interact_pointer_pos().and_then(|at| view.to_board(at));
+    }
+
+    /// Chooses the part of the board for a 3D simulation.
+    fn crop_ui(&mut self, frame: &CanvasFrame, colors: &BoardColors) {
+        let CanvasFrame { response: resp, painter, view, .. } = frame;
+        let at = |[x, y]: [f64; 2]| view.project([x, y, 0.0]).unwrap_or_default();
+        let pointer = resp.interact_pointer_pos().filter(|_| self.crop_mode).and_then(|at| view.to_board(at));
         if resp.drag_started_by(egui::PointerButton::Primary)
             && let Some(from) = pointer
         {

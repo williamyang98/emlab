@@ -90,6 +90,8 @@ fn check_names(page: PageId) {
     let mut problems = std::collections::BTreeSet::new();
     // Each tab, after those that were open where it was found, as it may be inside of them
     let mut ways: Vec<Vec<String>> = vec![Vec::new()];
+    // Two tools of a page can each have tabs with the same names
+    let mut seen = std::collections::BTreeSet::new();
     let mut next = 0;
     while let Some(way) = ways.get(next).cloned() {
         next += 1;
@@ -101,8 +103,10 @@ fn check_names(page: PageId) {
         let outline = app.outline();
         let tabs = || outline.tabs().filter(|tab| !is_page(&tab.name));
         let open: Vec<_> = tabs().filter(|tab| tab.is_on == Some(true)).map(|tab| tab.name.clone()).collect();
+        let row = tabs().next().map(|tab| tab.rect.center().y);
         for tab in tabs() {
-            if !ways.iter().any(|way| way.last() == Some(&tab.name)) {
+            let is_below = row.is_some_and(|row| (tab.rect.center().y - row).abs() > 1.0);
+            if seen.insert((open.first().filter(|_| is_below).cloned(), tab.name.clone())) {
                 ways.push(open.iter().chain([&tab.name]).cloned().collect());
             }
         }
@@ -513,7 +517,7 @@ fn gpu_the_model_knows_what_is_in_a_closed_list() {
 #[test]
 fn gpu_the_impedance_of_a_board_is_told_when_it_is_done() {
     let mut app = App::new(PageId::PcbImport);
-    let page = app.call("open_tab", json!({"name": "Impedance (2D/2.5D)"})).unwrap();
+    let page = app.call("open_tab", json!({"name": "Trace Impedance"})).unwrap();
     assert!(page.contains("Impedance: not started"), "{page}");
     // It can take a minute, so only the user starts it
     let refused = app.call("propose", json!({"changes": [{"control": "Calculate"}]})).unwrap_err();

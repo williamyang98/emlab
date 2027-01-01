@@ -95,7 +95,7 @@ The documentation of the crate has a whole example.
 
 ## On the page
 
-The Power tab of PCB Import does the same without code:
+DC Power on the PCB Import page does the same without code. On its Viewer tab:
 
 1. Click the pad that feeds a net, such as the output of a regulator. Then click the pad of each part that takes current from it.
    The lists beside the board do the same by name.
@@ -106,7 +106,7 @@ The Power tab of PCB Import does the same without code:
    too.
 4. Press Calculate. The verdict is beside the board, and the loads, vias and problems are in tables below it. A click on a
    row shows its place.
-5. Pick a map above the board: the voltage, the current density, the temperature or the mesh. The pointer reads its value.
+5. Pick a map above the board: the voltage, the current density or the temperature. The pointer reads its value.
 6. Switch to 3D to see the same maps on the copper of every layer. Clicks work there too.
 
 **Two Places** measures the resistance of a path instead: click where the current goes in, then where it comes out. Any copper of
@@ -123,21 +123,35 @@ others show the layers through each other. In 3D it is only on the copper. A pad
 current, as its copper is one node. The scale of the current density is logarithmic, from its peak down to a hundredth. It leaves out the
 0.2 % of the copper with the most, as the peak has no limit at a sharp corner.
 
-`analyze` and `mesh` run as the jobs `AnalyzePower` and `MeshPower`, so the window stays free. The tab only fills in a `PowerConfig` and shows
+`analyze` and `mesh` run as the jobs `AnalyzePower` and `MeshPower`, so the window stays free. The page only fills in a `PowerConfig` and shows
 what comes back.
+
+**The Results tab** has the same tables with more room, and two more: the current of each pin, and the power that is lost in
+each net on each layer. Each has a chart. A click on a row goes back to the board and shows its place.
+
+Beside them is whether the numbers can be trusted. What the supplies give has to be what the loads take and the board loses, and the
+heat has to be what goes to the air (`PowerResults::balance`). The solver stops when it is close enough, so a little is missing, but more than that
+means that the result is wrong.
+
+**The Profiler tab** opens at the last run, and shows how long each step of it took.
 
 ## The mesh
 
 The copper is solved as a network of resistors, and the result has it: `SheetMap::resistors` for the layers and
 `ViaResult::stretches` for the vias. `mesh(&board, &config)` makes the same
-network without solving it. The map Mesh is there as soon as a pad is chosen, and shows how much of each cell is copper. From about 10 pixels for each cell, it
+network without solving it. The Mesh tab has it as soon as a pad is chosen, and shows how much of each cell is copper. From about 10 pixels for each cell, it
 also shows the resistors, in the colour of their current once it is solved. The large dots are nodes that are joined into one by a pad or a via.
 
 A click on a resistor shows its resistance, current, voltage and power, and how much copper it stands for. A click on a node shows
 its voltage and what flows to each side, which adds up to nothing unless it is joined to others.
 
+**Thermal** shows the network for the heat instead (`PowerMesh::heat`). It has larger cells, and covers the whole board where that has a
+dielectric, not only the copper. Far away, the map is how well each cell conducts to the next one. Close up, it is the heat in each resistor. A node also
+has one that leads through the board to the layer below. The page finds the heat from the temperatures on both sides and the resistance between them, so it
+should add up to nothing at a node that is neither heated nor cooled.
+
 **Closed gaps** are those within a net that are too narrow for the cells, so current crosses them in the result but not on the board. They are listed
-below the board with a ring at each. If one is on the way of the current, set `cell_m` lower.
+beside the board with a ring at each. If one is on the way of the current, set `cell_m` lower.
 
 **In narrow copper** is the part of the power that is lost where the copper has fewer than 3 cells across. Straight traces are exact
 at any width, but there a corner or a small gap has few cells to be right with. If it is large and the result matters,

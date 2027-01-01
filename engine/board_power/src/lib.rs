@@ -19,11 +19,12 @@ mod port;
 mod results;
 mod run;
 mod scene;
+mod summary;
 
 pub use config::{HeatConfig, HeatSource, Limits, Place, PowerConfig, SeriesPart};
-pub use electrothermal_25d::{Drive, JoinedBy, Resistor, Resistors, SheetMap, Side};
+pub use electrothermal_25d::{Drive, Grid, HeatSheet, JoinedBy, Resistor, Resistors, SheetMap, Side};
 pub use jobs::{AnalyzePower, MeshPower, register_jobs};
-pub use mesh::{Gap, PowerMesh, mesh};
+pub use mesh::{Gap, HeatLayer, HeatNetwork, PowerMesh, mesh};
 pub use port::Port;
 pub use results::{
     Feed, HeatResults, Hottest, LayerMap, PartResult, PinResult, PortResult, PowerResults, Problem, SideResult, TemperatureMap,
@@ -31,6 +32,7 @@ pub use results::{
 };
 pub use run::analyze;
 pub use scene::BoardScene;
+pub use summary::{CopperUse, PowerBalance};
 
 use electrothermal_25d::ElectrothermalError;
 

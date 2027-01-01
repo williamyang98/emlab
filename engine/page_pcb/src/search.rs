@@ -9,7 +9,7 @@ use egui::{Painter, Shape, Stroke};
 use visualiser_ui::ui::{self, SearchQuery, icons};
 
 use super::{
-    NetStats, PageSubTab, PcbImportPage, build_net_stats,
+    NetStats, PcbImportPage, Tool, build_net_stats,
     board_canvas::HoveredItem,
     count,
     draw::{BoardColors, around},
@@ -298,12 +298,12 @@ fn port_item<'a>(port: &PortSpec, layer_name: impl Fn(usize) -> &'a str) -> Boar
 }
 
 impl PcbImportPage {
-    /// What stands out on the board: what was picked, or else the trace in the controls of the Impedance tab.
+    /// What stands out on the board: what was picked, or else what is chosen in the tool that is open.
     pub(super) fn shown_highlight(&self) -> Highlight {
-        if self.sub_tab == PageSubTab::Power && !self.highlight.is_some() {
+        if self.nav.tool() == Tool::Power && !self.highlight.is_some() {
             return self.power.highlight();
         }
-        let is_trace = self.sub_tab == PageSubTab::Impedance && self.highlight_trace;
+        let is_trace = self.nav.tool() == Tool::Trace && self.highlight_trace;
         if self.highlight.is_some() || !is_trace {
             return self.highlight.clone();
         }

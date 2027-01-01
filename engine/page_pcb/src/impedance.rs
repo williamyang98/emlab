@@ -1,4 +1,4 @@
-//! The Impedance tab: what to calculate, and the columns around the board.
+//! The Viewer tab of the trace impedance: what to calculate, and the columns around the board.
 
 use gpu_common::profiler::{self, ProfileSession};
 use job_pool::{JobHandle, Priority, Shared, submit_with};
@@ -8,7 +8,7 @@ use visualiser_ui::{
 };
 
 use super::{
-    BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage, overlay::GapShape, ports::Ports,
+    BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage, Tool, overlay::GapShape, ports::Ports,
     search::Bounds, timeline::{self, Stop},
 };
 use pcb_import::{
@@ -236,6 +236,7 @@ impl PcbImportPage {
     pub(super) fn start_analysis(&mut self, ctx: &egui::Context) {
         let inputs = self.profile_inputs();
         let session = profiler::session(format!("Trace: {}", inputs.nets.join(" / ")));
+        self.nav.has_run(Tool::Trace, session.id());
         let copy = self.profiles.copy_of(&self.board);
         let board = copy.unwrap_or_else(|| self.board.clone().into());
         let plan = PlanTrace { board: board.clone(), nets: inputs.nets.clone(), config: inputs.config.clone() };

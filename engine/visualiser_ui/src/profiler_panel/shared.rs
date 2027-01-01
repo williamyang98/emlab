@@ -54,6 +54,13 @@ impl SharedProfiler {
         state.panel.get_or_insert_with(ProfilerPanel::new).collect();
     }
 
+    /// Switches to what was recorded of a session, if it is still kept.
+    pub fn show_session(&self, session: u64) {
+        if let Some(panel) = &mut self.state().panel {
+            panel.show_session(session);
+        }
+    }
+
     /// The part of the time from its first to its last work that the GPU was busy in a session, from 0 to 1. `None`
     /// if the GPU can't tell, the session is no longer kept, or nothing has come back from the GPU yet, which takes a
     /// few frames.

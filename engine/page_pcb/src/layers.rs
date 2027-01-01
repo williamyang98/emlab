@@ -3,7 +3,7 @@
 use egui::{Sense, Vec2};
 use visualiser_ui::ui::{self, Tone};
 
-use super::{PageSubTab, PcbImportPage, count, draw::layer_color};
+use super::{PcbImportPage, Tool, count, draw::layer_color};
 use pcb_import::{FeatureRole, MissingPart, Polarity};
 
 impl PcbImportPage {
@@ -108,7 +108,7 @@ impl PcbImportPage {
             self.canvas.preview3d.invalidate();
         }
         ui::checkbox(ui, &mut self.canvas.show_pad_labels, "Component Pad Labels (J1:2)");
-        if self.sub_tab == PageSubTab::Impedance {
+        if self.nav.tool() == Tool::Trace {
             ui::checkbox(ui, &mut self.highlight_trace, "Highlight Chosen Trace")
                 .on_hover_text("Dims the rest of the board, and hides the labels of other pads.");
             ui::checkbox(ui, &mut self.show_impedance_labels, "Impedance Labels")

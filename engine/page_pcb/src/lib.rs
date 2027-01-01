@@ -1,10 +1,10 @@
-//! Interactive `PCB Import` workbench page (`PcbImportPage`):
-//! - **Board Inspector** (primary): standalone fabrication-file visualiser for verifying imported
-//!   copper layers (filled concave pours, traces, arcs, pads, cutouts), drills/vias, board outline,
-//!   netlist connectivity, and dielectric stackup.
-//! - **Impedance (2D/2.5D)** & **2D Cross-Section**: optional fast CPU solver tabs attached to the
-//!   imported [`PcbBoard`].
-//! - **Power**: what a current between two pins does to the board.
+//! Interactive `PCB Import` workbench page (`PcbImportPage`). It imports a [`PcbBoard`] and has the tools that work on it, each
+//! with its own row of tabs (see `tools.rs`):
+//! - **Importer**: shows the files of the board: copper layers (filled concave pours, traces, arcs, pads, cutouts),
+//!   drills/vias, board outline, netlist connectivity, and dielectric stackup.
+//! - **Trace Impedance**: cross-sections along a trace, solved on the CPU (2D and 2.5D).
+//! - **DC Power**: what supplies and loads do to the board.
+//! - **3D Sim**: a part of the board as a scene for the 3D solver.
 
 mod board_canvas;
 mod canvas;
@@ -28,7 +28,10 @@ mod power;
 pub mod preview3d;
 mod results;
 mod search;
+mod table;
 mod timeline;
+mod tools;
+mod trace_results;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_tests;
 
@@ -38,7 +41,7 @@ use std::sync::{Arc, Mutex};
 use electrostatic_2d_ui::Viewport2d;
 use visualiser_ui::{
     geometry_inspector::GeometryInspector, profiler_panel::SharedProfiler,
-    scene_viewport::SceneViewport, solver_report::report_solver, ui::{self, Tone, ViewBar, ViewTab},
+    scene_viewport::SceneViewport, solver_report::report_solver, ui::{self, Tone},
 };
 
 use pcb_import::{CrossSectionConfig, FeatureRole, PcbBoard, Polarity};
@@ -51,20 +54,12 @@ use ports::Ports;
 use power::PowerTab;
 use results::Profiles;
 use search::BoardSearch;
+use tools::{Navigation, Tool, ToolTab};
 
 #[cfg(not(target_arch = "wasm32"))]
 use pcb_import::{BadFiles, load_gerber_dir};
 
 const BOARD_MIN_WIDTH: f32 = 420.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PageSubTab {
-    Inspector,
-    Fdtd3d,
-    Impedance,
-    Power,
-    Slice2d,
-}
 
 /// What the board is shown for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +67,10 @@ enum BoardTab {
     Inspector,
     Trace,
     Power,
+    /// The networks that the power is solved in.
+    PowerMesh,
+    /// The part of it to simulate in 3D.
+    Crop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +104,7 @@ impl std::fmt::Display for NetStats {
     }
 }
 
-/// Interactive PCB Board Inspector & Trace Impedance page hosted by `WorkbenchApp`.
+/// The PCB Import page: a board, and the tools that work on it.
 pub struct PcbImportPage {
     board: PcbBoard,
     /// The board in 2D and 3D, which most tabs show.
@@ -113,7 +112,7 @@ pub struct PcbImportPage {
     /// Per-net counts computed once on board load.
     net_stats: BTreeMap<String, NetStats>,
 
-    sub_tab: PageSubTab,
+    nav: Navigation,
     left_tab: InspectorLeftTab,
     plot_tab: PlotTab,
 
@@ -121,7 +120,7 @@ pub struct PcbImportPage {
 
     // Interactive inspector selection
     highlight: Highlight,
-    /// Highlights the trace that is chosen on the Impedance tab.
+    /// Highlights the trace that is chosen for the impedance.
     highlight_trace: bool,
     search: BoardSearch,
     selected_item: Option<HoveredItem>,
@@ -132,6 +131,7 @@ pub struct PcbImportPage {
     measure_end: Option<[f64; 2]>,
 
     // 2D Crop -> 3D FDTD state
+    /// Dragging draws the crop instead of moving the board.
     crop_mode: bool,
     crop_drag_start: Option<[f64; 2]>,
     crop_rect_m: Option<([f64; 2], [f64; 2])>,
@@ -148,7 +148,6 @@ pub struct PcbImportPage {
     fdtd_viewport_inited: bool,
     fdtd_summary: Option<String>,
     fdtd_error: Option<String>,
-    pending_send_to_fdtd: bool,
 
     // Board loading state
     #[cfg(not(target_arch = "wasm32"))]
@@ -159,7 +158,7 @@ pub struct PcbImportPage {
     // Stackup editor state
     selected_stackup_layer: Option<usize>,
 
-    // Solver controls (Impedance tab)
+    // Solver controls of the trace impedance
     mode: TraceMode,
     net_primary: String,
     net_secondary: String,
@@ -215,7 +214,7 @@ impl PcbImportPage {
             net_stats: BTreeMap::new(),
             board: initial.clone(),
             canvas: BoardCanvas::new(),
-            sub_tab: PageSubTab::Inspector,
+            nav: Navigation::default(),
             left_tab: InspectorLeftTab::Layers,
             plot_tab: PlotTab::Impedance,
             show_impedance_labels: true,
@@ -226,7 +225,7 @@ impl PcbImportPage {
             measure_mode: false,
             measure_start: None,
             measure_end: None,
-            crop_mode: false,
+            crop_mode: true,
             crop_drag_start: None,
             crop_rect_m: None,
             fdtd_copper_as_sheets: true,
@@ -242,7 +241,6 @@ impl PcbImportPage {
             fdtd_viewport_inited: false,
             fdtd_summary: None,
             fdtd_error: None,
-            pending_send_to_fdtd: false,
             #[cfg(not(target_arch = "wasm32"))]
             folder_path: String::from(
                 "data/boards/via_2_layer_differential/output",
@@ -323,43 +321,20 @@ impl PcbImportPage {
         self.poll_analysis(ui.ctx());
         self.power.poll();
 
-        if self.pending_send_to_fdtd {
-            self.pending_send_to_fdtd = false;
-            self.sub_tab = PageSubTab::Fdtd3d;
-            self.build_and_mesh_fdtd(render_state);
-        }
-
-        let tabs = [
-            ViewTab::new(PageSubTab::Inspector, "Board Inspector"),
-            ViewTab::new(PageSubTab::Fdtd3d, "3D FDTD"),
-            ViewTab::new(PageSubTab::Impedance, "Impedance (2D/2.5D)"),
-            ViewTab::new(PageSubTab::Power, "Power"),
-            ViewTab::new(PageSubTab::Slice2d, "2D Cross-Section"),
-        ];
-        let picked = ViewBar::new("pcb_import:view_bar", &tabs)
-            .pcb_palette(true)
-            .show(ui, self.sub_tab, &self.profiler, |_, _| ());
-        if let Some(tab) = picked.filter(|tab| *tab != self.sub_tab) {
-            self.sub_tab = tab;
-            if matches!(tab, PageSubTab::Impedance | PageSubTab::Power) {
-                // Its own trace or net stands out there
-                self.clear_highlight();
-            }
-        }
-
-        if self.profiler.showing() {
-            egui::CentralPanel::default().show(ui, |ui| self.profiler.ui(ui));
+        self.tools_ui(ui);
+        if self.profiler_ui(ui) {
             return;
         }
-
-        ui::main_area(ui, |ui| {
-            match self.sub_tab {
-                PageSubTab::Inspector => self.standalone_inspector_ui(ui),
-                PageSubTab::Fdtd3d => self.fdtd3d_tab_ui(ui, render_state),
-                PageSubTab::Impedance => self.impedance_tab_ui(ui),
-                PageSubTab::Power => self.power_tab_ui(ui),
-                PageSubTab::Slice2d => self.field_view_ui(ui),
-            }
+        ui::main_area(ui, |ui| match (self.nav.tool(), self.nav.tab()) {
+            (Tool::Importer, _) => self.standalone_inspector_ui(ui),
+            (Tool::Trace, ToolTab::Results) => self.trace_results_ui(ui),
+            (Tool::Trace, ToolTab::CrossSection) => self.field_view_ui(ui),
+            (Tool::Trace, _) => self.impedance_tab_ui(ui),
+            (Tool::Power, ToolTab::Results) => self.power_results_ui(ui),
+            (Tool::Power, ToolTab::Mesh) => self.power_mesh_ui(ui),
+            (Tool::Power, _) => self.power_tab_ui(ui),
+            (Tool::Sim3d, ToolTab::Workbench) => self.fdtd_workbench_ui(ui),
+            (Tool::Sim3d, _) => self.fdtd_setup_tab_ui(ui, render_state),
         });
         report_solver(ui.ctx(), || self.report());
         report_solver(ui.ctx(), || self.power_report());

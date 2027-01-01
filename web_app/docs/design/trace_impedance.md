@@ -231,8 +231,8 @@ Either way, the pieces are solved at the same time, on threads or in Web Workers
 
 This is the app with 35 of the 41 places left to solve. What is solved has its colour, and what is grey is still to come. Cuts that look the same are only solved once, so here the rest arrives almost at once. The TDR curve needs everything, so it comes last.
 
-<img class="light-only" src="/screenshots/impedance_tab_light.png" alt="The Impedance tab while it solves the demo trace: the first few cuts have their colour on the board, the timeline and the impedance plot, and the others are grey">
-<img class="dark-only" src="/screenshots/impedance_tab_dark.png" alt="The Impedance tab while it solves the demo trace: the first few cuts have their colour on the board, the timeline and the impedance plot, and the others are grey">
+<img class="light-only" src="/screenshots/impedance_tab_light.png" alt="The Viewer of Trace Impedance while it solves the demo trace: the first few cuts have their colour on the board, the timeline and the impedance plot, and the others are grey">
+<img class="dark-only" src="/screenshots/impedance_tab_dark.png" alt="The Viewer of Trace Impedance while it solves the demo trace: the first few cuts have their colour on the board, the timeline and the impedance plot, and the others are grey">
 
 Both give the same results. The demo trace takes a fraction of a second. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 1.2 s in the native app, and longer in the browser, which has fewer workers.
 

@@ -1,6 +1,6 @@
 //! The resistors that a board would be solved as, to look at before anything is calculated.
 
-use electrothermal_25d::Mesher25d;
+use electrothermal_25d::{HeatSheet, ThermalMesh};
 use pcb_import::PcbBoard;
 use serde::{Deserialize, Serialize};
 
@@ -20,12 +20,38 @@ pub struct Gap {
     pub length_m: f64,
 }
 
+/// The heat network on one copper layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeatLayer {
+    /// In the stackup.
+    pub row: usize,
+    pub sheet: HeatSheet,
+}
+
+/// What the heat flows in: all of the board, with its dielectrics.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeatNetwork {
+    /// From the top. Each has half of the dielectric between it and the next one.
+    pub layers: Vec<HeatLayer>,
+    /// How many nodes there are, and how many resistors between them, also through the board and its vias.
+    pub size: [usize; 2],
+}
+
+impl HeatNetwork {
+    fn new(mesh: &ThermalMesh) -> Self {
+        let layers = mesh.sheets().into_iter().map(|sheet| HeatLayer { row: sheet.layer.index(), sheet });
+        Self { layers: layers.collect(), size: mesh.size() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PowerMesh {
     /// As those of a result without any current, where all voltages are 0.
     pub layers: Vec<LayerMap>,
     /// The longest first. Those of a cell or two are left out.
     pub gaps: Vec<Gap>,
+    /// `None` if the config leaves the heat out.
+    pub heat: Option<HeatNetwork>,
 }
 
 impl PowerMesh {
@@ -35,13 +61,15 @@ impl PowerMesh {
     }
 }
 
-/// Makes the mesh of all nets that the config puts something on. It solves nothing, so the currents and voltages in it don't
+/// Makes the mesh of all nets that the config puts something on, and that of the board for the heat. It solves nothing, so the currents and voltages in it don't
 /// matter.
 pub fn mesh(board: &PcbBoard, config: &PowerConfig) -> Result<PowerMesh, PowerError> {
     scope::scope!("board_power::mesh");
     let scene = BoardScene::new(board, config)?;
-    let mesher = Mesher25d { heat_cell_m: None, ..config.mesher() };
-    let layers = mesher.mesh(&scene.scene)?.sheets_at_rest().into_iter().map(|sheet| scene.layer_map(sheet)).collect();
+    let mesher = config.mesher();
+    let mesh = mesher.mesh(&scene.scene)?;
+    let layers = mesh.sheets_at_rest().into_iter().map(|sheet| scene.layer_map(sheet)).collect();
+    let heat = mesh.thermal.as_ref().map(HeatNetwork::new);
     let gaps = mesher.bridged_gaps(&scene.scene)?.into_iter().filter(|gap| gap.length_m > SHORTEST_GAP * config.cell_m);
     let gaps = gaps.map(|gap| Gap {
         row: gap.layer.index(),
@@ -49,5 +77,5 @@ pub fn mesh(board: &PcbBoard, config: &PowerConfig) -> Result<PowerMesh, PowerEr
         position_m: gap.position_m,
         length_m: gap.length_m,
     });
-    Ok(PowerMesh { layers, gaps: gaps.collect() })
+    Ok(PowerMesh { layers, gaps: gaps.collect(), heat })
 }

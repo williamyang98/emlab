@@ -1,9 +1,11 @@
 //! Where the heat goes: along the copper and dielectric of each sheet, through the stack and its barrels, and to the air.
 
+use std::collections::HashMap;
+
 use super::{barrels_on, coverage::{covered, of_cells}, footprint_of, grid_over, middle};
 use crate::{
-    ContinuousScene25d, ElectrothermalError, Layer, LayerId, MaterialId, Pads,
-    network::{Between, Contact, Exposed, Grid, Mesh, Network, Post, PostLink, Sheet},
+    BarrelId, ContinuousScene25d, ElectrothermalError, HeatSheet, Layer, LayerId, MaterialId, Pads,
+    network::{Between, Contact, Exposed, Grid, LinkPlace, Mesh, Network, Post, PostLink, Sheet},
 };
 
 /// Where along each link the copper is measured. Gaps are often narrower than these cells, so one place would miss some.
@@ -20,6 +22,8 @@ pub struct ThermalMesh {
     /// By sheet, whether there is something at each node.
     pub(crate) is_there: Vec<Vec<bool>>,
     pub(crate) mesh: Mesh,
+    /// The barrel that each post is a part of.
+    post_barrels: Vec<BarrelId>,
     /// The unknowns that the power of each heat source, and of each end of each resistor, is shared out to.
     pub(crate) sources: Vec<Vec<u32>>,
     pub(crate) resistor_ends: Vec<[Vec<u32>; 2]>,
@@ -101,11 +105,12 @@ impl ThermalMesh {
         });
         let exposed = exposed.collect();
 
-        let (mut posts, mut links) = (Vec::new(), Vec::new());
+        let (mut posts, mut links, mut post_barrels) = (Vec::new(), Vec::new(), Vec::new());
         for (id, [first, last]) in barrels_on(scene, &layers) {
             let barrel = &scene.barrels()[id.index()];
             for sheet in first..=last {
                 posts.push(Post { contacts: vec![Contact { sheet, footprint: footprint_of(scene, id) }] });
+                post_barrels.push(id);
                 if sheet > first {
                     let length = scene.distance_m(layers[sheet - 1], layers[sheet]);
                     let conductance = scene.material(barrel.material).heat_w_mk[0] * barrel.section_m2() / length;
@@ -115,11 +120,46 @@ impl ThermalMesh {
         }
 
         let mesh = Mesh::new(&Network { grid, sheets, posts, links, joins: Vec::new(), watched: 0, between, exposed });
-        let mut thermal = Self { grid, layers, is_there, mesh, sources: Vec::new(), resistor_ends: Vec::new() };
+        let mut thermal = Self { grid, layers, is_there, mesh, post_barrels, sources: Vec::new(), resistor_ends: Vec::new() };
         thermal.sources = scene.heat_sources().iter().map(|source| thermal.unknowns_on(&source.pads)).collect();
         let ends = scene.resistors().iter().map(|resistor| resistor.ends.each_ref().map(|end| thermal.unknowns_on(&end.pads)));
         thermal.resistor_ends = ends.collect();
         Ok(thermal)
+    }
+
+    /// How many nodes there are, and how many resistors between them.
+    pub fn size(&self) -> [usize; 2] {
+        [self.mesh.unknowns(), self.mesh.links.len()]
+    }
+
+    /// The network as it is solved, for each of [`Self::layers`].
+    pub fn sheets(&self) -> Vec<HeatSheet> {
+        let nodes = self.grid.nodes();
+        let mut resistances = vec![[(); 3].map(|()| vec![f32::NAN; nodes]); self.layers.len()];
+        for link in &self.mesh.links {
+            let (sheet, node, way) = match link.place {
+                LinkPlace::Sheet { sheet, node, is_y } => (sheet, node, usize::from(is_y)),
+                // The first of them is between the first two sheets
+                LinkPlace::Between { index, node } => (index, node, 2),
+                LinkPlace::Posts(_) => continue,
+            };
+            resistances[sheet as usize][way][node as usize] = (1.0 / link.conductance) as f32;
+        }
+        let mut barrel_of: HashMap<u32, BarrelId> = HashMap::new();
+        for (post, &barrel) in self.post_barrels.iter().enumerate() {
+            barrel_of.entry(self.mesh.at_post(post)).or_insert(barrel);
+        }
+        let sheet = |(index, (&layer, resistance_k_w)): (usize, (&LayerId, [Vec<f32>; 3]))| {
+            let joined = |node: usize| Some((node as u32, *barrel_of.get(&self.mesh.at_node(index, node)?)?));
+            HeatSheet {
+                layer,
+                grid: self.grid,
+                is_there: self.is_there[index].clone(),
+                resistance_k_w,
+                joined: (0..nodes).filter_map(joined).collect(),
+            }
+        };
+        self.layers.iter().zip(resistances).enumerate().map(sheet).collect()
     }
 
     /// Of the node with something at it that is closest to `p`, on one of [`Self::layers`]. `None` if that is empty.

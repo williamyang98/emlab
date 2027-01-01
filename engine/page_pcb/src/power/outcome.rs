@@ -1,30 +1,35 @@
-//! What comes of a current: the verdict beside the board, and the tables of loads, vias and problems below it.
+//! What comes of a current: the verdict beside the board, and the tables of loads, vias and problems. They are below the
+//! board, and with more room on the Results tab.
 
 use board_power::{Feed, PinResult, Place, PortResult, PowerResults, Problem};
-use egui_extras::{Column, TableBuilder};
 use visualiser_ui::ui::{self, Tone};
 
 use super::{End, SolvedPower, load_tone, milli, view_around};
-use crate::{PcbImportPage, count};
-
-const ROW_HEIGHT: f32 = 24.0;
+use crate::{
+    PcbImportPage, count,
+    table::{ROW_HEIGHT, Title, table},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ResultTab {
     Loads,
+    Pins,
     Vias,
+    /// What each net does on each layer.
+    Copper,
     Problems,
-    Mesh,
 }
 
 impl ResultTab {
-    const ALL: [Self; 4] = [Self::Loads, Self::Vias, Self::Problems, Self::Mesh];
+    pub(super) const ALL: [Self; 5] = [Self::Loads, Self::Pins, Self::Vias, Self::Copper, Self::Problems];
+    /// Those that say most of what matters.
+    const BELOW_BOARD: [Self; 3] = [Self::Loads, Self::Vias, Self::Problems];
 
     /// Whether a result has something to show there.
     pub(super) fn is_of(self, results: &PowerResults) -> bool {
         match self {
             Self::Loads => results.loads().next().is_some(),
-            Self::Vias | Self::Problems | Self::Mesh => true,
+            Self::Pins | Self::Vias | Self::Copper | Self::Problems => true,
         }
     }
 
@@ -32,22 +37,23 @@ impl ResultTab {
         if Self::Loads.is_of(results) { Self::Loads } else { Self::Vias }
     }
 
-    fn title(self, results: Option<&PowerResults>) -> String {
+    pub(super) fn title(self, results: &PowerResults) -> String {
         let (name, rows) = match self {
-            Self::Loads => ("Loads", results.map(|results| results.loads().count())),
-            Self::Vias => ("Vias", results.map(|results| results.vias.len())),
-            Self::Problems => ("Problems", results.map(|results| results.problems.len())),
-            Self::Mesh => ("Mesh", None),
+            Self::Loads => ("Loads", results.loads().count()),
+            Self::Pins => ("Pins", results.ports.iter().flat_map(PortResult::pins).count()),
+            Self::Vias => ("Vias", results.vias.len()),
+            Self::Copper => ("Copper", results.layers.len()),
+            Self::Problems => ("Problems", results.problems.len()),
         };
-        rows.map_or_else(|| name.to_owned(), |rows| format!("{name} ({rows})"))
+        format!("{name} ({rows})")
     }
 }
 
 /// What a click in a table shows on the board.
 #[derive(Clone, Copy)]
-struct Picked {
-    at: [f64; 2],
-    via: Option<usize>,
+pub(super) struct Picked {
+    pub(super) at: [f64; 2],
+    pub(super) via: Option<usize>,
 }
 
 /// The share of the voltage of its supply that a load lacks.
@@ -69,56 +75,16 @@ fn all_pins(port: &PortResult) -> String {
     [side("There", &port.plus.pins)].into_iter().chain(back).collect::<Vec<_>>().join("\n")
 }
 
-fn percent(share: f64) -> String {
+pub(super) fn percent(share: f64) -> String {
     let percent = 100.0 * share;
     if percent < 1.0 { format!("{percent:.2} %") } else { format!("{percent:.1} %") }
 }
 
-/// A table of `rows`, where `add_cell` draws a cell from its row and column. `titles` have a name and a help text each.
-fn table(
-    ui: &mut egui::Ui,
-    id: &str,
-    titles: &[(&str, &str)],
-    widths: &[f32],
-    rows: usize,
-    mut add_cell: impl FnMut(&mut egui::Ui, usize, usize),
-) {
-    let mut table = TableBuilder::new(ui)
-        .id_salt(id)
-        .striped(true)
-        .auto_shrink(false)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-    for &width in widths {
-        table = table.column(Column::initial(width).at_least(40.0).clip(true).resizable(true));
-    }
-    let table = table.header(ROW_HEIGHT, |mut header| {
-        for (title, help) in titles {
-            header.col(|ui| {
-                ui.add_space(4.0);
-                let title = ui.weak(*title);
-                if !help.is_empty() {
-                    title.on_hover_text(*help);
-                }
-            });
-        }
-    });
-    table.body(|body| {
-        body.rows(ROW_HEIGHT, rows, |mut row| {
-            let index = row.index();
-            for column in 0..titles.len() {
-                row.col(|ui| {
-                    ui.add_space(4.0);
-                    add_cell(ui, index, column);
-                });
-            }
-        });
-    });
-}
-
 impl PcbImportPage {
-    /// Whether all is well, and the few numbers that say how far it is from not being so.
-    pub(super) fn verdict_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(solved) = &self.power.solved else { return };
+    /// Whether all is well, and the few numbers that say how far it is from not being so. Returns the table that should
+    /// be opened.
+    pub(super) fn verdict_ui(&self, ui: &mut egui::Ui) -> Option<ResultTab> {
+        let solved = self.power.solved.as_ref()?;
         let is_outdated = self.is_power_outdated(solved);
         let results = &solved.results;
         ui::title_bar(ui, "Result", |ui| {
@@ -135,64 +101,67 @@ impl PcbImportPage {
             } else {
                 let text = egui::RichText::new(count(results.problems.len(), "problem")).color(Tone::Fail.in_ui(ui)).strong();
                 let button = ui.add(egui::Button::selectable(false, text));
-                if button.on_hover_text("List them below the board").clicked() {
+                if button.on_hover_text("List them").clicked() {
                     opened = Some(ResultTab::Problems);
                 }
             }
             ui::info_grid(ui, "pcb_power:numbers", verdict_rows(solved));
         });
-        if let Some(tab) = opened {
-            self.power.tab = tab;
-        }
+        opened
     }
 
     /// The tabs below the board.
     pub(super) fn results_ui(&mut self, ui: &mut egui::Ui) {
-        let results = self.power.solved.as_ref().map(|solved| &solved.results);
-        let is_there = |tab: ResultTab| tab == ResultTab::Mesh || results.is_some_and(|results| tab.is_of(results));
-        let shown = if is_there(self.power.tab) { self.power.tab } else { ResultTab::Mesh };
-        let mut opened = shown;
+        let Some(solved) = &self.power.solved else { return };
+        let mut opened = self.power.tab;
         ui::page_tabs(ui, |ui| {
-            for tab in ResultTab::ALL.into_iter().filter(|&tab| is_there(tab)) {
-                if ui::tab(ui, tab == shown, tab.title(results)).clicked() {
+            for tab in ResultTab::BELOW_BOARD.into_iter().filter(|tab| tab.is_of(&solved.results)) {
+                if ui::tab(ui, tab == opened, tab.title(&solved.results)).clicked() {
                     opened = tab;
                 }
             }
         });
+        let picked = ui::padded(ui, |ui| self.result_table_ui(ui, solved, opened));
         self.power.tab = opened;
-        let mut picked = None;
-        ui::padded(ui, |ui| match (&self.power.solved, opened) {
-            (Some(solved), ResultTab::Loads) => picked = self.loads_table_ui(ui, solved),
-            (Some(solved), ResultTab::Vias) => picked = self.vias_table_ui(ui, &solved.results),
-            (Some(solved), ResultTab::Problems) => picked = self.problems_list_ui(ui, solved),
-            _ => {
-                egui::ScrollArea::vertical().id_salt("pcb_power:mesh_scroll").auto_shrink(false).show(ui, |ui| self.mesh_tab_ui(ui));
-            }
-        });
-        if let Some(Picked { at, via }) = picked {
-            self.power.selected_via = via;
-            self.canvas.focus = Some(view_around(at));
+        if let Some(picked) = picked {
+            self.look_at(picked);
         }
+    }
+
+    /// Returns the place that was clicked in it.
+    pub(super) fn result_table_ui(&self, ui: &mut egui::Ui, solved: &SolvedPower, tab: ResultTab) -> Option<Picked> {
+        match tab {
+            ResultTab::Loads => self.loads_table_ui(ui, solved),
+            ResultTab::Pins => self.pins_table_ui(ui, solved),
+            ResultTab::Vias => self.vias_table_ui(ui, &solved.results),
+            ResultTab::Copper => self.copper_table_ui(ui, solved),
+            ResultTab::Problems => self.problems_list_ui(ui, solved),
+        }
+    }
+
+    pub(super) fn look_at(&mut self, Picked { at, via }: Picked) {
+        self.power.selected_via = via;
+        self.canvas.focus = Some(view_around(at));
     }
 
     fn loads_table_ui(&self, ui: &mut egui::Ui, solved: &SolvedPower) -> Option<Picked> {
         let results = &solved.results;
-        let titles = [
-            ("Load", ""),
-            ("Net", ""),
-            ("Draws", ""),
-            ("Gets", "The voltage between its pin and its return"),
-            ("Lost there", "On the way from the supply, with the parts on it"),
-            ("Lost back", "On the way back through ground"),
-            ("In all", "Of the voltage of the supply"),
-            ("Busiest pin", "The one of its pins that carries the most. Point at it to see them all."),
-            ("Heat", "What it turns into heat on the board"),
+        let titles: &[Title] = &[
+            ("Load", "", 80.0),
+            ("Net", "", 70.0),
+            ("Draws", "", 65.0),
+            ("Gets", "The voltage between its pin and its return", 70.0),
+            ("Lost there", "On the way from the supply, with the parts on it", 75.0),
+            ("Lost back", "On the way back through ground", 75.0),
+            ("In all", "Of the voltage of the supply", 60.0),
+            ("Busiest pin", "The one of its pins that carries the most. Point at it to see them all.", 125.0),
+            ("Heat", "What it turns into heat on the board", 60.0),
         ];
         let loads: Vec<(usize, &PortResult, &Feed)> =
             results.ports.iter().enumerate().filter_map(|(index, port)| Some((index, port, port.feed.as_ref()?))).collect();
         let mut picked = None;
         let limit = solved.config.limits.drop_v;
-        table(ui, "pcb_power:loads_table", &titles, &[80.0, 70.0, 65.0, 70.0, 75.0, 75.0, 60.0, 125.0, 60.0], loads.len(), |ui, row, column| {
+        table(ui, "pcb_power:loads_table", titles, loads.len(), |ui, row, column| {
             let (index, load, feed) = loads[row];
             match column {
                 0 => {
@@ -222,18 +191,18 @@ impl PcbImportPage {
     }
 
     fn vias_table_ui(&self, ui: &mut egui::Ui, results: &PowerResults) -> Option<Picked> {
-        let titles = [
-            ("At (mm)", ""),
-            ("Net", ""),
-            ("Hole", "The diameter of the drill"),
-            ("Current", "Between the two layers where it carries the most"),
-            ("Limit", "From IPC-2221, or as it was set"),
-            ("Of limit", ""),
-            ("Lost", "The power that it turns into heat"),
-            ("Temperature", "Where it is hottest"),
+        let titles: &[Title] = &[
+            ("At (mm)", "", 110.0),
+            ("Net", "", 90.0),
+            ("Hole", "The diameter of the drill", 70.0),
+            ("Current", "Between the two layers where it carries the most", 75.0),
+            ("Limit", "From IPC-2221, or as it was set", 75.0),
+            ("Of limit", "", 65.0),
+            ("Lost", "The power that it turns into heat", 75.0),
+            ("Temperature", "Where it is hottest", 85.0),
         ];
         let mut picked = None;
-        table(ui, "pcb_power:vias_table", &titles, &[110.0, 90.0, 70.0, 75.0, 75.0, 65.0, 75.0, 85.0], results.vias.len(), |ui, row, column| {
+        table(ui, "pcb_power:vias_table", titles, results.vias.len(), |ui, row, column| {
             let via = &results.vias[row];
             let share = via.current_a / via.limit_a;
             match column {

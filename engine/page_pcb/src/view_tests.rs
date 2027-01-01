@@ -34,7 +34,7 @@ fn gpu_a_new_trace_is_shown_in_full_and_the_view_then_stays() {
     let mut page = PcbImportPage::new(&visualiser_ui::kittest::shared_render_state());
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
     page.set_board(load_gerber_dir(&dir, None, BadFiles::Reject).unwrap(), "test");
-    page.sub_tab = PageSubTab::Impedance;
+    page.open_tab(Tool::Trace, ToolTab::Viewer);
     page.config.sample_step_m = 5.0e-3;
     page.set_mode(TraceMode::SingleEnded);
     page.net_primary = "/TD+".into();
@@ -85,7 +85,7 @@ fn gpu_a_copied_impedance_plot_has_every_place_on_the_trace() {
 
     let mut page = PcbImportPage::new(&visualiser_ui::kittest::shared_render_state());
     page.set_board(PcbBoard::demo_4layer_single_ended(), "Demo");
-    page.sub_tab = PageSubTab::Impedance;
+    page.open_tab(Tool::Trace, ToolTab::Viewer);
     page.canvas.view_mode = ViewMode::View2d;
     calculate(&mut page);
     let mut h = egui_kittest::Harness::builder()

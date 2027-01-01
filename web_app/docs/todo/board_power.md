@@ -5,7 +5,7 @@
 
 - **Cancel leaves the solver running** on native, until it is done with what it does. Where: `SceneSolver25d::settle`,
   which needs a way to ask `JobContext::check_stop` in each round. Done when a stopped job frees its thread within a second.
-- **Two Places takes one pin for each side.** A port can have several, but that mode of the Power tab only picks one. Where: `path_port` in
+- **Two Places takes one pin for each side.** A port can have several, but that mode of DC Power only picks one. Where: `path_port` in
   `engine/page_pcb/src/power/setup.rs`. Done when a connector with several pins can be measured as one.
 - **No Python bindings.** Where: `engine/em_lab_py/src`. Done when a script can call `analyze` and get the maps as arrays.
 - **Nothing measured to compare with.** All checks are formulas, or our own results with smaller cells. Done when the

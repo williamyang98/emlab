@@ -291,6 +291,42 @@ fn heat_alone_spreads_as_in_a_fin() {
     is_near(temperatures.hottest.celsius - 25.0, rise, 0.03, "hottest");
 }
 
+/// The resistors of the heat network, with the temperatures at their ends, carry what goes to the air behind them.
+#[test]
+fn the_heat_network_carries_the_heat() {
+    let mut scene = ContinuousScene25d::new();
+    let (copper, fr4) = (scene.add_material(Material25d::copper()), scene.add_material(Material25d::fr4()));
+    let top = scene.add_sheet("top", copper, fr4, THICKNESS);
+    scene.add_dielectric("core", fr4, 1.5 * MM);
+    scene.add_sheet("bottom", copper, fr4, THICKNESS);
+    scene.outline = Some(rect([0.0, 0.0], [20.0, 10.0]));
+    let chip = scene.add_heat_source("chip", vec![(top, rect([0.0, 0.0], [2.0, 10.0]))]);
+    let mesh = Mesher25d { heat_cell_m: Some(0.2 * MM), ..Mesher25d::default() }.mesh(&scene).unwrap();
+    let thermal = mesh.thermal.as_ref().unwrap();
+    let sheets = thermal.sheets();
+    let links = sheets.iter().flat_map(|sheet| &sheet.resistance_k_w).flatten().filter(|r| r.is_finite()).count();
+    assert_eq!(thermal.size(), [2 * sheets[0].grid.nodes(), links], "nothing joins any nodes");
+
+    let point = OperatingPoint { heat_w: vec![(chip, 0.1)], cooling: Some(Cooling::still_air(25.0)), ..OperatingPoint::default() };
+    let temperatures = SceneSolver25d::new(mesh).solve(&point).unwrap().temperatures.unwrap();
+    let grid = temperatures.grid;
+    let celsius = |sheet: usize, node: usize| f64::from(temperatures.celsius[sheet].1[node]);
+    let column = grid.nx / 2;
+    let (mut across, mut behind, mut down) = (0.0, 0.0, 0.0);
+    for node in 0..grid.nodes() {
+        for (index, sheet) in sheets.iter().enumerate() {
+            if node % grid.nx == column {
+                across += (celsius(index, node) - celsius(index, node + 1)) / f64::from(sheet.resistance_k_w[0][node]);
+            } else if node % grid.nx > column {
+                behind += 10.0 * grid.cell_m.powi(2) * (celsius(index, node) - 25.0);
+            }
+        }
+        down += (celsius(0, node) - celsius(1, node)) / f64::from(sheets[0].resistance_k_w[2][node]);
+    }
+    is_near(across, behind, 0.01, "along the board");
+    is_near(down, temperatures.to_air_w[1], 0.01, "through the board");
+}
+
 /// One solver for many operating points gives what a new one for each would.
 #[test]
 fn a_solver_can_be_used_again() {

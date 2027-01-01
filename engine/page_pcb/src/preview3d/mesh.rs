@@ -52,7 +52,7 @@ const DIELECTRIC_OVER_MAP: f32 = 0.08;
 /// Copper with a map that has nothing to say about it.
 const UNMAPPED: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
 
-/// Cached triangulation of one polygon (shared with the 2D Board Inspector).
+/// Cached triangulation of one polygon (shared with the board in 2D).
 #[derive(Clone, Debug, Default)]
 pub struct CachedPolygon {
     pub verts: Vec<[f64; 2]>,

@@ -1,4 +1,4 @@
-//! The picture of the Impedance tab in the design page of the trace impedance. Run after visual changes:
+//! The picture of Trace Impedance in the design page of the trace impedance. Run after visual changes:
 //!
 //! ```sh
 //! cargo test --release -p page_pcb --lib -- --ignored gpu_generate_impedance_tab
@@ -11,11 +11,11 @@ use super::{board_canvas::ViewMode, *};
 const WAITING: usize = 35;
 
 #[test]
-#[ignore = "docs: regenerate the screenshots of the Impedance tab"]
+#[ignore = "docs: regenerate the screenshots of Trace Impedance"]
 fn gpu_generate_impedance_tab_screenshots() {
     let mut page = PcbImportPage::new(&visualiser_ui::kittest::shared_render_state());
     page.set_board(PcbBoard::demo_4layer_single_ended(), "Demo");
-    page.sub_tab = PageSubTab::Impedance;
+    page.open_tab(Tool::Trace, ToolTab::Viewer);
     page.canvas.view_mode = ViewMode::View2d;
     let ctx = egui::Context::default();
     page.start_analysis(&ctx);

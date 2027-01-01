@@ -60,13 +60,14 @@ fn via(x_mm: f64, y_mm: f64, net: &str) -> DrillHole {
     }
 }
 
-/// What goes in comes out: at the ports, in the copper, and to the air.
-fn is_balanced(results: &PowerResults, own_heat_w: f64) {
-    let into_board: f64 = results.ports.iter().map(|port| port.voltage_v * port.current_a).sum();
-    is_near(results.total_w(), into_board, 1e-6, "power in the copper");
-    if let Some(heat) = &results.heat {
-        is_near(heat.to_air_w.iter().sum(), into_board + own_heat_w, 1e-3, "power to the air");
-    }
+/// What goes in comes out: at the ports, in the copper, and to the air. `own_heat_w` is that of parts.
+fn is_balanced(results: &PowerResults, config: &PowerConfig, own_heat_w: f64) {
+    let balance = results.balance(config);
+    assert!(balance.given_w > 0.0 && balance.power_error().abs() < 1e-6, "{balance:?}");
+    is_near(balance.heat_w, balance.given_w - balance.taken_w + own_heat_w, 1e-6, "heat");
+    assert!(balance.heat_error().is_none_or(|error| error.abs() < 1e-3), "{balance:?}");
+    let in_copper: f64 = results.copper_use().iter().map(|copper| copper.power_w).sum();
+    is_near(in_copper, results.copper_w, 1e-4, "of all layers");
 }
 
 #[test]
@@ -74,7 +75,7 @@ fn a_trace_with_a_via_adds_up() {
     let board = PcbBoard::demo_4layer_single_ended();
     let config = PowerConfig { heat: None, ..PowerConfig::inject(1.0, spot(0.0, 0.0, 0), spot(20.0, 2.0, 6)) };
     let results = analyze(&board, &config).unwrap();
-    is_balanced(&results, 0.0);
+    is_balanced(&results, &config, 0.0);
     // The spots take half of their size off each end, and the pads of the via about as much as its bends add
     let squares = (6.0 + 8f64.sqrt() + 4.0 + 8.0 - 0.3 - 0.6) / 0.34;
     let barrel = (1.6 + 2.0 * 0.035 + 0.035) * MM / (5.8e7 * std::f64::consts::PI * 0.28 * MM * 0.02 * MM);
@@ -93,7 +94,7 @@ fn heat_spreads_as_in_a_fin() {
     // So little current that it doesn't matter
     let config = PowerConfig { heat: Some(heat), cell_m: 0.5 * MM, ..PowerConfig::inject(1e-6, spot(50.0, 5.0, 0), spot(60.0, 5.0, 0)) };
     let results = analyze(&board, &config).unwrap();
-    is_balanced(&results, 0.5);
+    is_balanced(&results, &config, 0.5);
     let along: f64 = 385.0 * 35e-6 + 0.8 * (1.6e-3 + 4.0 * 35e-6);
     let per_metre = (20.0 / along).sqrt();
     let rise = 0.5 / (10.0 * MM * (20.0 * along).sqrt() * (per_metre * 100.0 * MM).tanh());
@@ -117,9 +118,10 @@ fn strip_over_planes(vias: &[(f64, f64)]) -> PcbBoard {
 #[test]
 fn warm_copper_loses_more_and_headroom_finds_the_limit() {
     let board = strip_over_planes(&[]);
-    let at = |amps: f64| analyze(&board, &PowerConfig::inject(amps, Place::pin("J1.1"), Place::pin("J2.1"))).unwrap();
+    let config = |amps: f64| PowerConfig::inject(amps, Place::pin("J1.1"), Place::pin("J2.1"));
+    let at = |amps: f64| analyze(&board, &config(amps)).unwrap();
     let results = at(3.0);
-    is_balanced(&results, 0.0);
+    is_balanced(&results, &config(3.0), 0.0);
     is_near(results.resistance_ohm(0) / (34.0 * PER_SQUARE), 1.0 + 0.00393 * (results.heat.as_ref().unwrap().hottest.celsius - 20.0), 0.02, "warmer copper");
     assert!(results.problems.is_empty(), "{:?}", results.problems);
 
@@ -170,7 +172,7 @@ fn stitching_vias_cool_a_hot_part() {
         let heat = HeatConfig { sources: vec![HeatSource { place: Place::pin("U1.EP"), power_w: 1.0 }], ..HeatConfig::default() };
         let config = PowerConfig { heat: Some(heat), ..PowerConfig::inject(0.1, Place::pin("J1.1"), Place::pin("J2.1")) };
         let results = analyze(&board, &config).unwrap();
-        is_balanced(&results, 1.0);
+        is_balanced(&results, &config, 1.0);
         results.heat.unwrap().hottest.celsius
     };
     let grid: Vec<(f64, f64)> = (0..16).map(|k| (18.5 + f64::from(k % 4), 3.5 + f64::from(k / 4))).collect();
@@ -224,7 +226,7 @@ fn a_loop_through_two_nets_and_a_part() {
         ..PowerConfig::default()
     };
     let results = analyze(&board, &config).unwrap();
-    is_balanced(&results, 0.0);
+    is_balanced(&results, &config, 0.0);
     let [supply, load] = &results.ports[..] else { panic!("{:?}", results.ports) };
     is_near(supply.current_a, 2.0, 1e-6, "current of the supply");
     is_near(results.parts[0].drop_v, 0.1, 1e-6, "drop in the ferrite");
@@ -345,7 +347,7 @@ fn supplies_feed_their_loads_and_get_the_current_back() {
         ..without_heat(vec![supply("A.3", 5.0, "A.0"), supply("A.1", 3.3, "A.0"), load("B.1", 1.0, "B.0"), load("A.2", 0.5, "B.0")])
     };
     let results = analyze(&board, &config).unwrap();
-    is_balanced(&results, 0.0);
+    is_balanced(&results, &config, 0.0);
     let strip = 35.0 * PER_SQUARE;
     let loads: Vec<_> = results.loads().collect();
     let [(at_3v3, of_3v3), (_, of_5v)] = loads[..] else { panic!("{loads:?}") };
@@ -373,8 +375,9 @@ fn supplies_feed_their_loads_and_get_the_current_back() {
 fn a_supply_does_not_see_the_ground_of_another() {
     let board = strips(&["GND", "3V3", "5V"]);
     let ports = vec![supply("A.1", 3.3, "A.0"), supply("B.2", 5.0, "B.0"), load("B.1", 2.0, "B.0"), load("A.2", 1.0, "B.0")];
-    let results = analyze(&board, &without_heat(ports)).unwrap();
-    is_balanced(&results, 0.0);
+    let config = without_heat(ports);
+    let results = analyze(&board, &config).unwrap();
+    is_balanced(&results, &config, 0.0);
     is_near(results.ports[1].voltage_v, 5.0, 1e-9, "second supply");
     is_near(results.ports[1].minus.as_ref().unwrap().voltage_v, 2.0 * 35.0 * PER_SQUARE, 2e-3, "its ground");
     is_near(results.ports[3].voltage_v, 5.0 - 35.0 * PER_SQUARE, 1e-5, "its load");
@@ -388,8 +391,9 @@ fn a_load_can_have_several_pins() {
         board.layers[0].features.push(pad(("B", pin), [20.0, y], [21.0, y + 1.0], ["GND", "3V3"][usize::from(pin == "2")]));
     }
     let lost = |plus: Vec<Place>, minus: Vec<Place>| {
-        let results = analyze(&board, &without_heat(vec![supply("A.1", 3.3, "A.0"), Port::load(1.0, plus, minus)])).unwrap();
-        is_balanced(&results, 0.0);
+        let config = without_heat(vec![supply("A.1", 3.3, "A.0"), Port::load(1.0, plus, minus)]);
+        let results = analyze(&board, &config).unwrap();
+        is_balanced(&results, &config, 0.0);
         results.ports[1].clone()
     };
     let one = lost(pins(["B.1"]).into(), pins(["B.0"]).into());
@@ -410,7 +414,7 @@ fn a_load_can_heat_the_board() {
     let config = PowerConfig { ports: vec![supply("A.1", 3.3, "A.0"), chip], ..PowerConfig::default() };
     let results = analyze(&board, &config).unwrap();
     is_near(results.ports[1].heat_w, 0.66, 1e-9, "heat of the load");
-    is_balanced(&results, 0.66);
+    is_balanced(&results, &config, 0.66);
     // It goes into all pads of the part
     let [x, _] = results.heat.unwrap().hottest.position_m;
     assert!(x > 37.0 * MM, "{x}");
@@ -473,4 +477,21 @@ fn the_mesh_is_there_before_the_result() {
         }
     }
     assert_eq!(mesh.gaps, []);
+    assert_eq!(mesh.heat, None);
+}
+
+/// The cells for the heat are those that the temperature is known in.
+#[test]
+fn the_mesh_has_the_network_for_the_heat() {
+    let board = strips(&["GND", "3V3"]);
+    let ports = vec![supply("A.1", 3.3, "A.0"), load("B.1", 1.0, "B.0")];
+    let config = PowerConfig { heat: Some(HeatConfig::default()), ..without_heat(ports) };
+    let network = mesh(&board, &config).unwrap().heat.unwrap();
+    let heat = analyze(&board, &config).unwrap().heat.unwrap();
+    assert_eq!(network.layers.len(), heat.layers.len());
+    for (layer, map) in network.layers.iter().zip(&heat.layers) {
+        assert_eq!((layer.row, layer.sheet.grid.origin, layer.sheet.grid.nx), (map.row, map.origin_m, map.nx));
+        let is_warm: Vec<bool> = map.celsius.iter().map(|celsius| celsius.is_finite()).collect();
+        assert_eq!(layer.sheet.is_there, is_warm);
+    }
 }

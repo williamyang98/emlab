@@ -1,4 +1,4 @@
-//! The 3D FDTD tab: a crop of the board as a scene for the 3D solver.
+//! 3D Sim: a crop of the board as a scene for the 3D solver.
 
 use std::sync::Arc;
 
@@ -8,8 +8,13 @@ use visualiser_ui::{
     geometry_inspector::{GeometryViews, SceneGeometry}, layers::SceneLayer, ui::{self, Tone},
 };
 
-use super::{PageSubTab, PcbImportPage, board_canvas::ViewMode};
-use pcb_import::{BoardCrop3d, build_fdtd_scene};
+use super::{
+    BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage, Tool, ToolTab, board_canvas::ViewMode, highlight::Highlight,
+};
+use pcb_import::{BoardCrop3d, build_fdtd_scene, extract_trace_path};
+
+/// How much of the board is kept beside a net that is cropped to (metres).
+const AROUND_NET_M: f64 = 1.5e-3;
 
 /// What the 3D view and a board view need to be usable.
 const FDTD_VIEW_MIN_WIDTH: f32 = 300.0;
@@ -109,42 +114,55 @@ impl PcbImportPage {
         }
         self.fdtd_summary = Some(summary);
         self.fdtd_error = None;
+        self.open_tab(Tool::Sim3d, ToolTab::Workbench);
     }
 
-    pub(super) fn fdtd3d_tab_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
-        let is_meshed = self.fdtd_summary.is_some();
-        let inspector_width = if is_meshed { 260.0 } else { 0.0 };
-        ui::Split::left("pcb_fdtd3d:setup")
-            .min_size(260.0)
-            .leave(FDTD_VIEW_MIN_WIDTH + inspector_width)
+    /// The board with the part that is simulated, and how it is meshed.
+    pub(super) fn fdtd_setup_tab_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        const SETUP_MIN_WIDTH: f32 = 290.0;
+        ui::Split::left("pcb_fdtd3d:layers")
+            .default_size(250.0)
+            .min_size(220.0)
+            .leave(BOARD_MIN_WIDTH + SETUP_MIN_WIDTH)
+            .show(ui, |ui| {
+                self.board_tabs_ui(ui, &[InspectorLeftTab::Layers, InspectorLeftTab::Search]);
+            });
+        ui::Split::right("pcb_fdtd3d:setup")
+            .default_size(330.0)
+            .min_size(SETUP_MIN_WIDTH)
+            .leave(BOARD_MIN_WIDTH)
             .show(ui, |ui| {
                 ui::panel_stack(ui, "pcb_fdtd3d:setup_scroll", |ui| {
-                    self.fdtd_setup_ui(ui, render_state);
+                    self.crop_panel_ui(ui);
+                    self.mesher_panel_ui(ui, render_state);
                     self.incomplete_board_ui(ui);
-                    if is_meshed {
-                        ui::title_bar(ui, "Layers", |_| ());
-                        self.fdtd_viewport.layers_ui(ui);
-                    }
                 });
             });
-        if is_meshed {
-            ui::Split::right("pcb_fdtd3d:inspector")
-                .min_size(inspector_width)
-                .leave(FDTD_VIEW_MIN_WIDTH)
-                .show(ui, |ui| {
-                    ui::panel_stack(ui, "pcb_fdtd3d:inspector_scroll", |ui| {
-                        ui::title_bar(ui, "Mesh", |_| ());
-                        self.fdtd_inspector.mesh_panel_ui(ui, &mut self.fdtd_viewport.composer(), None, 0);
-                    });
+        ui::main_area(ui, |ui| self.board_canvas_ui(ui, BoardTab::Crop));
+    }
+
+    /// The scene that was made of the crop, with its mesh.
+    pub(super) fn fdtd_workbench_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(summary) = self.fdtd_summary.clone() {
+            ui::Split::left("pcb_fdtd3d:scene").min_size(260.0).leave(2.0 * FDTD_VIEW_MIN_WIDTH).show(ui, |ui| {
+                ui::panel_stack(ui, "pcb_fdtd3d:scene_scroll", |ui| {
+                    ui::panel(ui, "Scene", |ui| ui.weak(summary));
+                    self.incomplete_board_ui(ui);
+                    ui::title_bar(ui, "Layers", |_| ());
+                    self.fdtd_viewport.layers_ui(ui);
                 });
+            });
+            ui::Split::right("pcb_fdtd3d:inspector").min_size(260.0).leave(FDTD_VIEW_MIN_WIDTH).show(ui, |ui| {
+                ui::panel_stack(ui, "pcb_fdtd3d:inspector_scroll", |ui| {
+                    ui::title_bar(ui, "Mesh", |_| ());
+                    self.fdtd_inspector.mesh_panel_ui(ui, &mut self.fdtd_viewport.composer(), None, 0);
+                });
+            });
         }
         ui::main_area(ui, |ui| {
-            if !is_meshed {
+            if self.fdtd_summary.is_none() {
                 ui.centered_and_justified(|ui| {
-                    ui.weak(
-                        "Set the crop at the left, or with \"Crop 3D\" in the Board Inspector. Then \
-                         click \"Build & Mesh\".",
-                    );
+                    ui.weak("Choose a part of the board on the Setup tab, then click \"Build & Mesh\" there.");
                 });
             } else if let Some(canvas) = self.fdtd_viewport.render(ui) {
                 let views = {
@@ -169,9 +187,12 @@ impl PcbImportPage {
         });
     }
 
-    /// The part of the board to simulate, and how to mesh it.
-    fn fdtd_setup_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+    /// The part of the board to simulate.
+    fn crop_panel_ui(&mut self, ui: &mut egui::Ui) {
         ui::panel(ui, "Crop", |ui| {
+            if self.canvas.view_mode == ViewMode::View3d {
+                ui.weak("In 2D, it can be drawn on the board.");
+            }
             if let Some((lo, hi)) = &mut self.crop_rect_m {
                 let mut x0_mm = lo[0] * 1e3;
                 let mut x1_mm = hi[0] * 1e3;
@@ -207,13 +228,26 @@ impl PcbImportPage {
                 if ui.button("Full board").clicked() {
                     self.crop_rect_m = self.board.bounds_m();
                 }
-                if ui.button("Edit in 2D").clicked() {
-                    self.crop_mode = true;
-                    self.canvas.view_mode = ViewMode::View2d;
-                    self.sub_tab = PageSubTab::Inspector;
+                let net = match &self.highlight {
+                    Highlight::Nets(nets) if nets.len() == 1 => nets.first().cloned(),
+                    _ => None,
+                };
+                let button = ui.add_enabled(net.is_some(), egui::Button::new("Around net"));
+                let button = button.on_disabled_hover_text("Click a net on the board first");
+                if let Some(net) = net
+                    && button.on_hover_text(format!("Tightly around the trace of {net}")).clicked()
+                    && let Ok(path) = extract_trace_path(&self.board, &net, None, None)
+                    && let Ok(crop) = BoardCrop3d::around_path(&path, AROUND_NET_M)
+                {
+                    let (x, y) = (crop.x_range_m, crop.y_range_m);
+                    self.crop_rect_m = Some(([x.0, y.0], [x.1, y.1]));
                 }
             });
         });
+    }
+
+    /// How that is meshed, and the button that does it.
+    fn mesher_panel_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         ui::panel(ui, "Mesher", |ui| {
             ui::checkbox(ui, &mut self.fdtd_copper_as_sheets, "Sheet Cu (zero-thickness PEC)")
                 .on_hover_text("Fast coarse meshing; uncheck for true-thickness Extruded2d copper");
@@ -280,9 +314,6 @@ impl PcbImportPage {
             });
             if let Some(err) = &self.fdtd_error {
                 ui.colored_label(Tone::Fail.in_ui(ui), err);
-            }
-            if let Some(summary) = &self.fdtd_summary {
-                ui.weak(summary);
             }
         });
     }

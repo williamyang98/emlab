@@ -1,4 +1,4 @@
-//! The 2D Cross-Section tab: the electric field at the place that the timeline is at, in a cut or in a via.
+//! The Cross-Section tab of the trace impedance: the electric field at the place that the timeline is at, in a cut or in a via.
 //!
 //! @design(trace_impedance)
 
@@ -112,7 +112,7 @@ impl PcbImportPage {
         let solved = shown_profile(&self.profiles, self.running.as_ref(), &nets);
         let Some(solved) = solved.filter(|solved| !solved.results.samples.is_empty()) else {
             ui.centered_and_justified(|ui| {
-                ui.weak("Calculate a trace on the Impedance tab first. Then this shows the field at every place along it.");
+                ui.weak("Calculate a trace on the Viewer tab first. Then this shows the field at every place along it.");
             });
             return;
         };

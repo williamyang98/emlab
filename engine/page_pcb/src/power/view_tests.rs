@@ -1,10 +1,10 @@
-//! The Power tab on a real board: clicks on the pads and the maps that come of them.
+//! DC Power on a real board: clicks on the pads and the maps that come of them.
 //!
 //! ```sh
 //! cargo test --release -p page_pcb --lib -- gpu_power
 //! ```
 
-use egui_kittest::{Harness, kittest::Queryable as _};
+use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use visualiser_ui::kittest;
 
 use super::{map::PowerMap, outcome::ResultTab, setup::Task};
@@ -23,7 +23,7 @@ fn window<'a>(task: Task) -> Window<'a> {
     let mut page = PcbImportPage::new(&rs);
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
     page.set_board(load_gerber_dir(&dir, None, BadFiles::Reject).unwrap(), "test");
-    page.sub_tab = PageSubTab::Power;
+    page.open_tab(Tool::Power, ToolTab::Viewer);
     page.power.task = task;
     Harness::builder()
         .with_size([1400.0, 880.0])
@@ -50,6 +50,12 @@ fn click_at(h: &mut Window<'_>, bounds: Bounds) {
     h.drag_at(at);
     h.drop_at(at);
     h.run_steps(2);
+}
+
+/// One of the tabs at the top of the tool, or of a result.
+fn open(h: &mut Window<'_>, tab: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, tab).click();
+    h.run_steps(3);
 }
 
 fn calculate(h: &mut Window<'_>) {
@@ -187,8 +193,8 @@ fn gpu_power_maps_are_on_the_copper_in_3d() {
 #[test]
 fn gpu_power_shows_the_resistors_and_what_is_known_of_one() {
     let mut h = solved();
-    pick_map(&mut h, PowerMap::Mesh);
-    assert!(h.query_by_label_contains("zoom in until").is_some());
+    open(&mut h, "Mesh");
+    assert!(h.query_by_label_contains("Zoom in until").is_some());
     // In the plane or trace beside a via that carries a lot
     let via = h.state().power.solved.as_ref().unwrap().results.vias[0].clone();
     let at = [via.position_m[0] + 0.6e-3, via.position_m[1]];
@@ -222,12 +228,67 @@ fn gpu_power_shows_the_resistors_and_what_is_known_of_one() {
     // The clicks didn't pick another place for the current
     assert!(h.state().power.ends.iter().all(Option::is_some));
 
+    // The heat has a network of its own, where the nodes lead through the board too
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Thermal").click();
+    let start = std::time::Instant::now();
+    while h.query_by_label_contains("K/W").is_none() && h.query_by_label_contains("Through the board").is_none() {
+        assert!(start.elapsed().as_secs() < 60, "no part of the heat network was picked");
+        h.run_steps(2);
+        h.drag_at(middle);
+        h.drop_at(middle);
+        h.run_steps(2);
+    }
+    assert!(h.query_by_label("Cooler by").is_some() || h.query_by_label("Temperature").is_some());
+    assert!(kittest::description_of(&h, "Board in 2D").contains("Heat mesh"));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Electrical").click();
+    h.run_steps(2);
+    h.drag_at(middle);
+    h.drop_at(middle);
+    h.run_steps(2);
+
     h.state_mut().canvas.view_mode = ViewMode::View3d;
     h.state_mut().canvas.focus = Some(around);
     h.run_steps(3);
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    assert!(h.query_by_label_contains("Node on").is_none());
+    assert!(h.query_by_label_contains("Node on").is_none() && h.query_by_label_contains("Resistor on").is_none());
+}
+
+/// All tables with their charts, and the way from a row to its place on the board.
+#[test]
+fn gpu_power_has_a_tab_for_all_results() {
+    let mut h = supplied();
+    open(&mut h, "Results");
+    assert!(h.query_by_label_contains("on the Viewer tab first").is_some());
+    open(&mut h, "Viewer");
+    calculate(&mut h);
+    open(&mut h, "Results");
+    assert!(h.query_by_label_contains("Power in and out differ by").is_some() && h.query_by_label_contains("Heat in and out differ by").is_some());
+    let solved = h.state().power.solved.as_ref().unwrap();
+    let titles: Vec<String> = ResultTab::ALL.iter().map(|tab| tab.title(&solved.results)).collect();
+    for title in &titles {
+        open(&mut h, title);
+        assert_eq!(kittest::views_without_name(&h), [], "{title}");
+    }
+    open(&mut h, &titles[2]);
+    h.get_all_by_label_contains(", ").find(|row| row.accesskit_node().role() == egui::accesskit::Role::Button).unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().nav.is_at(Tool::Power, ToolTab::Viewer));
+    assert!(h.state().power.selected_via.is_some());
+}
+
+/// Which run it then shows isn't looked at: the tests that run beside this one share what is recorded.
+#[test]
+fn gpu_power_has_its_own_run_in_the_profiler() {
+    let mut h = supplied();
+    assert_eq!(h.state().nav.last_run(Tool::Power), None);
+    calculate(&mut h);
+    assert!(h.state().nav.last_run(Tool::Power).is_some());
+    assert_eq!(h.state().nav.last_run(Tool::Trace), None);
+    open(&mut h, "Profiler");
+    assert!(h.state().profiler.showing());
+    open(&mut h, "Results");
+    assert!(!h.state().profiler.showing());
 }
 
 /// With little room above the board, the maps are in a list, and the tools stay in reach.
@@ -290,7 +351,7 @@ fn gpu_power_feeds_loads_that_were_clicked() {
     assert!((returns.iter().sum::<f64>() - 0.5).abs() < 1e-6, "{returns:?}");
     let hottest = results.heat.as_ref().unwrap().hottest.celsius;
     assert!(hottest > 30.0, "{hottest}, with 1.65 W in the chip");
-    for tab in ["Loads (2)", "Vias (", "Problems (", "Mesh"] {
+    for tab in ["Loads (2)", "Vias (", "Problems ("] {
         assert!(h.query_all_by_label_contains(tab).next().is_some(), "{tab}");
     }
     assert_eq!(h.state().power.tab, ResultTab::Loads);
@@ -308,7 +369,7 @@ fn gpu_power_feeds_loads_that_were_clicked() {
 #[test]
 fn gpu_power_shows_the_mesh_before_the_result() {
     let mut h = supplied();
-    pick_map(&mut h, PowerMap::Mesh);
+    open(&mut h, "Mesh");
     let start = std::time::Instant::now();
     while h.query_by_label_contains("of GND on").is_none() {
         assert!(start.elapsed().as_secs() < 60, "no gap is listed");
@@ -331,6 +392,8 @@ fn gpu_power_shows_the_mesh_before_the_result() {
     assert!(shows(&h, "Resistor on") || shows(&h, "Node on"));
     assert!(!shows(&h, "Power lost"));
 
+    open(&mut h, "Viewer");
     calculate(&mut h);
+    open(&mut h, "Mesh");
     assert!(shows(&h, "In narrow copper"));
 }

@@ -141,7 +141,7 @@ readouts stay visually uniform.
 
 ### Navigation
 
-There are two rows, and no third:
+There are two rows. Only a page whose tools all work on the same input has a third:
 
 1. **The app row** (`AppHeader` in `engine/workbench_app/src/header.rs`) switches between pages, and has the light
    or dark theme. On the website its tabs are links such as `/app/#/via`, so that the browser's back button and new
@@ -150,6 +150,12 @@ There are two rows, and no third:
 2. **The view bar** (`ui::ViewBar`) has all navigation within a page:
    `[<Page Tabs> | Workbench | Profiler]`, then the page's tools. At the right are the PCB colours, if the page
    draws the layers of a board, and the style gallery.
+3. **The tool row**, only on PCB Import (`engine/page_pcb/src/tools.rs`). There, the view bar has one tab for each tool that works on the
+   imported board, and the row below has the tabs of the open tool, such as `Viewer`, `Results`, `Mesh` and `Profiler`. It is a
+   `sub_tab_bar`, as slim as the other rows.
+   - A page that calculates one thing has no such row, even if it has many tabs.
+   - Each tool opens where it was left. What they share, such as the zoom and the layers that are shown, stays the same between them.
+   - `Profiler` is in the tool row then (`ViewBar::profiler_below`), and opens at the last run of that tool.
 
 - **A page's tabs go straight into the view bar** (e.g. `Calculator`, `Optimiser (N)`, `Measurements`),
   not in a strip below a tab with the name of the page, which the app row already shows.

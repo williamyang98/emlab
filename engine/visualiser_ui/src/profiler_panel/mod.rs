@@ -214,6 +214,15 @@ impl ProfilerPanel {
         profiler::set_sessions_only(on);
     }
 
+    /// Shows the capture of a session, all of it or as it grows. Nothing changes if it is no longer kept.
+    pub fn show_session(&mut self, id: u64) {
+        let Some(capture) = self.captures.get(id) else { return };
+        let is_open = capture.end_ns.is_none();
+        self.selected = Some(id);
+        self.fit_selected();
+        self.timeline.follow = is_open;
+    }
+
     /// Fits the timeline to the selected capture.
     fn fit_selected(&mut self) {
         let Some(c) = self.selected.and_then(|id| self.captures.get(id)) else {
@@ -652,5 +661,20 @@ mod tests {
         }
         assert_eq!(colors.get("s3", true), first[3]);
         assert_ne!(colors.get("s8", true), first[0]);
+    }
+
+    #[test]
+    fn a_session_can_be_shown_by_its_id() {
+        let edge = |id: u64, edge, at_ns| profiler::SessionEvent { id, name: format!("run {id}").into(), edge, at_ns };
+        let (begin, end) = (profiler::SessionEdge::Begin, profiler::SessionEdge::End);
+        let mut panel = ProfilerPanel::new();
+        let sessions = vec![edge(1, begin, 0), edge(1, end, 50_000), edge(2, begin, 60_000)];
+        panel.captures.append(&profiler::ProfileBatch { sessions, ..Default::default() });
+        panel.show_session(1);
+        assert!(panel.selected == Some(1) && !panel.timeline.follow);
+        // One that still runs is followed, and nothing is known of the last
+        panel.show_session(2);
+        panel.show_session(3);
+        assert!(panel.selected == Some(2) && panel.timeline.follow);
     }
 }

@@ -160,6 +160,29 @@ impl SheetMap {
     }
 }
 
+/// The network that heat flows in, on one sheet with the dielectric next to it, by [`Grid::index`]. There it is as warm as
+/// [`Temperatures::celsius`] says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeatSheet {
+    pub layer: LayerId,
+    pub grid: Grid,
+    /// Where there is a node.
+    pub is_there: Vec<bool>,
+    /// From each node to the next in x, to the next in y, and to the one below it on the next sheet (K/W). NaN where
+    /// there is none.
+    pub resistance_k_w: [Vec<f32>; 3],
+    /// The nodes that are one with others, as they are in a barrel, in order.
+    pub joined: Vec<(u32, BarrelId)>,
+}
+
+impl HeatSheet {
+    /// The barrel that a node is in.
+    pub fn joined_by(&self, node: usize) -> Option<BarrelId> {
+        let at = self.joined.binary_search_by_key(&(node as u32), |(node, _)| *node).ok()?;
+        Some(self.joined[at].1)
+    }
+}
+
 /// One side of a port.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SideState {

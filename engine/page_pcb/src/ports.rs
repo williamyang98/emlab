@@ -175,7 +175,7 @@ impl PcbImportPage {
         self.nets_changed();
     }
 
-    /// A click on the Impedance tab: on a pad it picks a port, on a result its cross-section or via, and on
+    /// A click on the board of the trace impedance: on a pad it picks a port, on a result its cross-section or via, and on
     /// other copper the net. Beside everything, it shows all labels again.
     pub(super) fn click_on_trace_board(&mut self, view: &BoardView, pos: Pos2) {
         if let Some((net, pin, at)) = self.port_pad().map(|(net, pin, at)| (net.to_owned(), pin, at)) {

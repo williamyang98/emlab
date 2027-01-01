@@ -1,16 +1,19 @@
-//! The Power tab: what is put on the board is in [`setup`], what comes of it in [`outcome`], the maps on the board in
-//! [`map`], and the resistors behind them in [`mesh_view`]. This runs the solver and says what a click does.
+//! DC Power: what is put on the board is in [`setup`], what comes of it in [`outcome`], the maps on the board in [`map`], the
+//! tab with all numbers in [`results`], and the one with the resistors behind them in [`mesh_view`]. This runs the solver and
+//! says what a click does.
 //!
 //! @design(board_power)
 
 mod map;
 mod mesh_view;
 mod outcome;
+mod results;
 mod setup;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_tests;
 
 use egui::DragValue;
+use gpu_common::profiler::{self, ProfileSession};
 use job_pool::{JobHandle, Priority, Shared, submit_with};
 use visualiser_ui::{
     solver_report::{SolverReport, SolverState, Starts},
@@ -19,15 +22,15 @@ use visualiser_ui::{
 
 use crate::{
     count,
-    BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage,
+    BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage, Tool, ToolTab,
     board_canvas::HoveredItem,
     highlight::Highlight,
     ports::{middle, pads, pin_name, pins},
     search::Bounds,
 };
-use board_power::{AnalyzePower, Drive, HeatConfig, Limits, MeshPower, Place, PowerConfig, PowerMesh, PowerResults};
+use board_power::{AnalyzePower, CopperUse, Drive, HeatConfig, Limits, MeshPower, Place, PowerConfig, PowerMesh, PowerResults};
 use map::{Pictures, PowerMap};
-use mesh_view::MeshPart;
+use mesh_view::{MeshPart, Network};
 use outcome::ResultTab;
 use setup::{Circuit, Click, Row, Task, label_of, path_port};
 use pcb_import::{PcbBoard, Polarity, path::part_of};
@@ -92,6 +95,8 @@ pub(super) struct SolvedPower {
     network_size: [usize; 2],
     /// Of the power in the copper, what is lost where it is only a few cells wide.
     narrow_share: f64,
+    /// What each net does on each layer.
+    copper: Vec<CopperUse>,
 }
 
 impl SolvedPower {
@@ -100,6 +105,7 @@ impl SolvedPower {
             copper_shares: results.layers.iter().map(|layer| layer.sheet.copper_share()).collect(),
             network_size: results.network_size(),
             narrow_share: mesh_view::narrow_share(&results),
+            copper: results.copper_use(),
             pictures: Pictures::default(),
             config,
             board,
@@ -115,6 +121,8 @@ pub(super) struct PreviewedMesh {
     mesh: PowerMesh,
     copper_shares: Vec<Vec<f32>>,
     network_size: [usize; 2],
+    /// How well each cell of the heat network conducts along the board (W/K), for each of its layers.
+    heat_conductances: Vec<Vec<f32>>,
     pictures: Pictures,
 }
 
@@ -123,6 +131,7 @@ impl PreviewedMesh {
         Self {
             copper_shares: mesh.layers.iter().map(|layer| layer.sheet.copper_share()).collect(),
             network_size: mesh.network_size(),
+            heat_conductances: mesh.heat.iter().flat_map(|heat| &heat.layers).map(mesh_view::conductances).collect(),
             pictures: Pictures::default(),
             board,
             mesh,
@@ -138,9 +147,13 @@ struct MeshOfChoice {
     running: Option<(PowerConfig, Shared<PcbBoard>, JobHandle<MeshPower>)>,
 }
 
-/// A config with only what its mesh depends on. Currents and voltages don't change it.
+/// A config with only what its mesh depends on. Currents, voltages and the air don't change it.
 fn mesh_key(config: &PowerConfig) -> PowerConfig {
-    let mut key = PowerConfig { heat: None, limits: Limits::default(), ..config.clone() };
+    let mut key = PowerConfig { limits: Limits::default(), ..config.clone() };
+    if let Some(heat) = &mut key.heat {
+        let HeatConfig { ambient_c, to_air_w_m2k, .. } = HeatConfig::default();
+        (heat.ambient_c, heat.to_air_w_m2k) = (ambient_c, to_air_w_m2k);
+    }
     for port in &mut key.ports {
         // It still has to be known which of them feed the others
         let is_load = matches!(port.drive, Drive::Current(amps) if amps <= 0.0);
@@ -163,8 +176,11 @@ struct RunningPower {
     board: Shared<PcbBoard>,
     title: String,
     job: JobHandle<AnalyzePower>,
+    /// The profiler shows the run as one, until this is dropped.
+    _session: ProfileSession,
 }
 
+/// What is chosen for the power, and what came of it.
 pub(super) struct PowerTab {
     /// Without nets, nobody knows which copper the current is in.
     has_nets: bool,
@@ -187,7 +203,12 @@ pub(super) struct PowerTab {
     running: Option<RunningPower>,
     pub(super) solved: Option<SolvedPower>,
     mesh: MeshOfChoice,
+    /// The network that the Mesh tab shows.
+    network: Network,
+    /// Below the board.
     tab: ResultTab,
+    /// On the Results tab.
+    results_tab: ResultTab,
     error: Option<String>,
     /// Index into [`PowerResults::vias`].
     pub(super) selected_via: Option<usize>,
@@ -212,7 +233,9 @@ impl Default for PowerTab {
             running: None,
             solved: None,
             mesh: MeshOfChoice::default(),
+            network: Network::Current,
             tab: ResultTab::Loads,
+            results_tab: ResultTab::Loads,
             error: None,
             selected_via: None,
             selected_part: None,
@@ -247,7 +270,6 @@ impl PowerTab {
     /// Selects a part of the mesh, or nothing if it was that one.
     fn select_part(&mut self, part: MeshPart) {
         self.selected_part = (self.selected_part != Some(part)).then_some(part);
-        self.tab = ResultTab::Mesh;
     }
 
     /// The nets that the current is in. Ground would be nearly all of the board.
@@ -356,8 +378,10 @@ impl PowerTab {
         match result {
             Ok(results) => {
                 // What the user looked at last stays, if it is there
-                if !self.tab.is_of(&results) {
-                    self.tab = ResultTab::first_of(&results);
+                for tab in [&mut self.tab, &mut self.results_tab] {
+                    if !tab.is_of(&results) {
+                        *tab = ResultTab::first_of(&results);
+                    }
                 }
                 self.solved = Some(SolvedPower::new(config, board, title, results));
             }
@@ -432,7 +456,7 @@ impl PcbImportPage {
         vias.iter().position(|via| via.drill == drill)
     }
 
-    /// A click on the Power tab: on a pad it picks where the current goes in or out, on a via of the result the via, and
+    /// A click on the board of the Viewer: on a pad it picks where the current goes in or out, on a via of the result the via, and
     /// on other copper a spot. Beside everything, nothing is selected any more.
     pub(super) fn click_on_power_board(&mut self) {
         self.clear_highlight();
@@ -520,7 +544,7 @@ impl PcbImportPage {
         if let Some(solved) = &self.power.solved {
             text += &format!(
                 ". Map: {}. {} with current, {}",
-                self.power.map.label(),
+                self.power_map().label(),
                 count(solved.results.vias.len(), "via"),
                 count(solved.results.problems.len(), "problem")
             );
@@ -542,7 +566,7 @@ impl PcbImportPage {
 
     /// Makes the mesh of what is chosen, if somebody looks at it, or a result should tell which gaps it has closed.
     fn follow_mesh(&mut self, ctx: &egui::Context) {
-        let is_needed = self.power.map == PowerMap::Mesh || self.power.solved.is_some() || self.power.running.is_some();
+        let is_needed = self.nav.is_at(Tool::Power, ToolTab::Mesh) || self.power.solved.is_some() || self.power.running.is_some();
         let Some(config) = self.power.mesh_config().filter(|_| is_needed) else { return };
         let is_of_now = |of: &PowerConfig, on: &PcbBoard| *of == config && on.stackup == self.board.stackup;
         let mesh = &self.power.mesh;
@@ -557,16 +581,19 @@ impl PcbImportPage {
     }
 
     pub(super) fn start_power(&mut self, ctx: &egui::Context) {
-        let (config, board) = (self.power.config(), self.shared_board());
+        let (config, board, title) = (self.power.config(), self.shared_board(), self.power.title());
+        let session = profiler::session(format!("DC Power: {title}"));
+        self.nav.has_run(Tool::Power, session.id());
         let ctx = ctx.clone();
         let job = submit_with(Priority::First, AnalyzePower { board: board.clone(), config: config.clone() })
             .on_done(move || ctx.request_repaint());
         self.power.error = None;
-        self.power.running = Some(RunningPower { config, board, title: self.power.title(), job });
+        self.power.running = Some(RunningPower { config, board, title, job, _session: session });
     }
 
+    /// The board, what is put on it, and what comes of it in short.
     pub(super) fn power_tab_ui(&mut self, ui: &mut egui::Ui) {
-        const SETUP_MIN_WIDTH: f32 = 330.0;
+        const SETUP_MIN_WIDTH: f32 = 345.0;
         ui::Split::left("pcb_power:layers")
             .default_size(250.0)
             .min_size(220.0)
@@ -575,13 +602,15 @@ impl PcbImportPage {
                 self.board_tabs_ui(ui, &[InspectorLeftTab::Layers, InspectorLeftTab::Search]);
             });
         ui::Split::right("pcb_power:setup")
-            .default_size(345.0)
+            .default_size(SETUP_MIN_WIDTH)
             .min_size(SETUP_MIN_WIDTH)
             .leave(BOARD_MIN_WIDTH)
             .show(ui, |ui| {
                 ui::panel_stack(ui, "pcb_power:setup_scroll", |ui| {
                     self.current_panel_ui(ui);
-                    self.verdict_ui(ui);
+                    if let Some(tab) = self.verdict_ui(ui) {
+                        self.power.tab = tab;
+                    }
                     self.incomplete_board_ui(ui);
                     self.cooling_panel_ui(ui);
                     self.limits_panel_ui(ui);
@@ -589,7 +618,7 @@ impl PcbImportPage {
             });
         self.follow_mesh(ui.ctx());
         ui::main_area(ui, |ui| {
-            if self.power.solved.is_some() || self.power.map == PowerMap::Mesh {
+            if self.power.solved.is_some() {
                 ui::Split::bottom("pcb_power:results")
                     .default_size(250.0)
                     .min_size(150.0)
@@ -686,7 +715,7 @@ impl PcbImportPage {
                 Some(_) => SolverState::Done,
             }
         };
-        SolverReport { name: "Power", is_quick: false, starts: Starts::With("Calculate"), state }
+        SolverReport { name: "DC Power", is_quick: false, starts: Starts::With("Calculate"), state }
     }
 }
 

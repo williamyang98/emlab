@@ -179,6 +179,26 @@ fn the_view_bar_switches_views_and_the_profiler() {
     assert_eq!(click("Designer"), (0, false));
 }
 
+/// Where the tabs of a tool are in a row below, its profiler is there too.
+#[test]
+fn the_view_bar_leaves_the_profiler_to_the_row_below() {
+    for is_in_view in [false, true] {
+        let mut picked = None;
+        let profiler = SharedProfiler::default();
+        profiler.show(true);
+        let mut harness = Harness::builder().with_size([700.0, 100.0]).with_context_setup(theme::install).build_ui(|ui| {
+            let tabs = [ViewTab::new(0, "Importer"), ViewTab::new(1, "DC Power")];
+            let bar = ViewBar::new("test:tools", &tabs).profiler_below(is_in_view);
+            picked = bar.show(ui, 1, &profiler, |_, _| ()).or(picked);
+        });
+        assert!(harness.query_by_label_contains("Profiler").is_none());
+        harness.get_by_label_contains("Importer").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(picked, Some(0));
+    }
+}
+
 #[test]
 fn a_narrow_view_bar_shows_the_shared_tabs_as_icons() {
     let mut harness = Harness::builder()
