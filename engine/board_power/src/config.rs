@@ -1,6 +1,6 @@
 //! What is put on the board, how it is cooled, and what it may reach.
 
-use electrothermal_25d::{Drive, Mesher25d};
+use electrothermal_25d::{Drive, Material25d, Mesher25d};
 use serde::{Deserialize, Serialize};
 
 use crate::{Port, PowerError};
@@ -58,7 +58,8 @@ pub struct HeatConfig {
     pub to_air_w_m2k: [f64; 2],
     /// Of the copper (W/mK).
     pub copper_w_mk: f64,
-    /// Of the dielectrics (W/mK): through them, and along them, where the glass fibres help.
+    /// Of the dielectrics (W/mK): through them, and along them, where the glass fibres help. Without it, it is that of
+    /// [`Material25d::fr4`].
     pub dielectric_w_mk: [f64; 2],
     /// The cells for the temperature (metres). They can be larger than those for the current, but a trace that is narrower
     /// than one seems less warm than it is.
@@ -72,7 +73,7 @@ impl Default for HeatConfig {
             ambient_c: 25.0,
             to_air_w_m2k: [10.0; 2],
             copper_w_mk: 385.0,
-            dielectric_w_mk: [0.3, 0.8],
+            dielectric_w_mk: Material25d::fr4().heat_w_mk,
             cell_m: 0.2e-3,
             sources: Vec::new(),
         }

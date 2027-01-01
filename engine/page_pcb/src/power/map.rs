@@ -158,10 +158,11 @@ impl<'a> Shown<'a> {
     pub(super) fn network_layers(&self) -> Vec<NetLayer<'a>> {
         let Some((_, layers)) = self.heat else { return self.layers.iter().map(NetLayer::Current).collect() };
         let maps = self.solved.and_then(|solved| solved.results.heat.as_ref()).map_or(&[][..], |heat| &heat.layers);
-        let celsius = |row: usize| maps.iter().find(|map| map.row == row).map(|map| map.celsius.as_slice());
-        let below = layers.iter().skip(1).map(Some).chain([None]);
-        let layers = layers.iter().zip(below);
-        layers.map(|(layer, below)| NetLayer::Heat { layer, celsius: celsius(layer.row), below: below.and_then(|below| celsius(below.row)) }).collect()
+        let layer = |layer: &'a HeatLayer| {
+            let map = maps.iter().find(|map| map.row == layer.row);
+            NetLayer::Heat { layer, celsius: map.map(|map| map.celsius.as_slice()), below: map.and_then(|map| map.below.as_deref()) }
+        };
+        layers.iter().map(layer).collect()
     }
 }
 

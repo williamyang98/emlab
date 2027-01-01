@@ -1,10 +1,9 @@
 use faer::Mat;
 use faer::sparse::{SparseColMat, SymbolicSparseColMat};
-use sparse_cholesky::Cholesky;
+use sparse_cholesky::{Cholesky, grid_order};
 
 use crate::{
     EPSILON_0, ElectrostaticError, OuterBoundary, Problem2d, Solution2d,
-    grid_order::grid_order,
     solution::node_charge_from,
 };
 

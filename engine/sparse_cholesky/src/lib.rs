@@ -1,6 +1,10 @@
 //! The sparse Cholesky factorisation of a matrix, for solvers that solve with the same one many times, or with others
 //! that have their entries at the same places.
 
+mod grid_order;
+
+pub use grid_order::grid_order;
+
 use std::sync::Arc;
 
 use faer::{

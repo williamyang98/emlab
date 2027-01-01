@@ -5,10 +5,12 @@
 //! connected to the four next to it, so a diagonal line parts them too, with about 1.4 times fewer nodes for the same
 //! area than a straight one. The usual approximate minimum degree order doesn't know that the matrix is of a grid. For
 //! the cross-sections of two real traces it gives about 10 % more entries, and takes several times as long to find.
+//!
+//! For several grids on top of each other, take the order of one, with all that are above each other in place of each node.
 
 /// The order in which to eliminate the unknowns of a grid of `mx` by `my` nodes. `unknowns` has the one of each node,
-/// row by row, and `None` where the voltage is given.
-pub(crate) fn grid_order(mx: usize, my: usize, unknowns: &[Option<usize>]) -> Vec<usize> {
+/// row by row, and `None` where there is none.
+pub fn grid_order(mx: usize, my: usize, unknowns: &[Option<usize>]) -> Vec<usize> {
     scope::scope!("grid_order");
     let mut order = Vec::with_capacity(mx * my);
     order_block(&|i, j| unknowns[j * mx + i], [0, mx], [0, my], &mut order);
@@ -122,9 +124,8 @@ impl Diagonals {
 #[cfg(test)]
 mod tests {
     use faer::sparse::SparseColMat;
-    use sparse_cholesky::Cholesky;
-
     use super::*;
+    use crate::Cholesky;
 
     /// Numbers the nodes of a grid that `is_free` picks.
     fn unknowns(mx: usize, my: usize, is_free: impl Fn(usize, usize) -> bool) -> Vec<Option<usize>> {

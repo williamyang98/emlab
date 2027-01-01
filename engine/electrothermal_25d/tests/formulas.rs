@@ -272,7 +272,8 @@ fn a_busbar_in_air_heats_itself() {
     is_near(temperatures.to_air_w[0], temperatures.to_air_w[1], 1e-9, "both sides are alike");
 }
 
-/// Without any current: a warm part at one end of a board without copper, and the heat gets out on its way along it.
+/// Without any current: a warm part at one end of a board without copper, and the heat gets out on its way along it. Close
+/// to the part, it is warmer than in a fin, as the heat has to spread through the thickness first.
 #[test]
 fn heat_alone_spreads_as_in_a_fin() {
     let mut scene = ContinuousScene25d::new();
@@ -285,10 +286,14 @@ fn heat_alone_spreads_as_in_a_fin() {
     let solution = solve(&scene, 0.1, &point).unwrap();
     let temperatures = solution.temperatures.unwrap();
     is_near(temperatures.to_air_w.iter().sum(), 0.1, 1e-6, "power to the air");
-    let along: f64 = 0.8 * (1.5 * MM + THICKNESS);
+    let along: f64 = Material25d::fr4().heat_w_mk[1] * (1.5 * MM + THICKNESS);
     let per_metre = (20.0 / along).sqrt();
-    let rise = 0.1 / (10.0 * MM * (20.0 * along).sqrt() * (per_metre * 40.0 * MM).tanh());
-    is_near(temperatures.hottest.celsius - 25.0, rise, 0.03, "hottest");
+    let at_part = 0.1 / (10.0 * MM * (20.0 * along).sqrt() * (per_metre * 40.0 * MM).tanh());
+    for x in [5.1 * MM, 10.1 * MM] {
+        let rise = at_part * (per_metre * (40.0 * MM - x)).cosh() / (per_metre * 40.0 * MM).cosh();
+        let celsius = temperatures.celsius[0].1[temperatures.grid.nearest([x, 5.0 * MM])];
+        is_near(f64::from(celsius) - 25.0, rise, 0.04, &format!("{:.1} mm from it", x / MM));
+    }
 }
 
 /// The resistors of the heat network, with the temperatures at their ends, carry what goes to the air behind them.
@@ -304,33 +309,132 @@ fn the_heat_network_carries_the_heat() {
     let mesh = Mesher25d { heat_cell_m: Some(0.2 * MM), ..Mesher25d::default() }.mesh(&scene).unwrap();
     let thermal = mesh.thermal.as_ref().unwrap();
     let sheets = thermal.sheets();
-    let links = sheets.iter().flat_map(|sheet| &sheet.resistance_k_w).flatten().filter(|r| r.is_finite()).count();
-    assert_eq!(thermal.size(), [2 * sheets[0].grid.nodes(), links], "nothing joins any nodes");
+    let nodes = sheets[0].grid.nodes();
+    assert_eq!(thermal.levels, 5, "the core has some of its own");
+    assert_eq!(thermal.size()[0], thermal.levels * nodes, "nothing joins any nodes");
 
     let point = OperatingPoint { heat_w: vec![(chip, 0.1)], cooling: Some(Cooling::still_air(25.0)), ..OperatingPoint::default() };
     let temperatures = SceneSolver25d::new(mesh).solve(&point).unwrap().temperatures.unwrap();
     let grid = temperatures.grid;
     let celsius = |sheet: usize, node: usize| f64::from(temperatures.celsius[sheet].1[node]);
-    let column = grid.nx / 2;
     let maps = [0, 1].map(|sheet| temperatures.celsius[sheet].1.as_slice());
-    let flow = |sheet: usize, node: usize, way: Way| sheets[sheet].heat_w(node, way, maps[sheet], maps.get(sheet + 1).copied());
-    let (mut across, mut behind, mut down) = (0.0, 0.0, 0.0);
-    for node in 0..grid.nodes() {
-        for sheet in [0, 1] {
-            if node % grid.nx == column {
-                across += flow(sheet, node, Way::X).unwrap();
-            } else if node % grid.nx > column {
-                behind += 10.0 * grid.cell_m.powi(2) * (celsius(sheet, node) - 25.0);
-            }
-        }
-        down += flow(0, node, Way::Down).unwrap();
-    }
+    let below = [0, 1].map(|sheet| temperatures.below[sheet].as_deref());
+    let flow = |sheet: usize, node: usize, way: Way| sheets[sheet].heat_w(node, way, maps[sheet], below[sheet]);
+    let heated: f64 = (0..nodes).map(|node| 10.0 * grid.cell_m.powi(2) * (celsius(1, node) - 25.0)).sum();
+    is_near(heated, temperatures.to_air_w[1], 1e-5, "to the air at the bottom");
+    let down: f64 = (0..nodes).map(|node| flow(0, node, Way::Down).unwrap()).sum();
+    let column = (0..nodes).filter(|node| node % grid.nx == grid.nx / 2);
+    assert!(column.clone().all(|node| flow(0, node, Way::X).unwrap() > 0.0), "away from the part");
     assert_eq!(flow(0, grid.nx - 1, Way::X), None, "a row ends there");
     assert_eq!(flow(1, 0, Way::Down), None, "nothing is below");
-    let all: f64 = sheets[0].all_heat_w(maps[0], Some(maps[1]))[2].iter().map(|&w| f64::from(w)).sum();
+    let all: f64 = sheets[0].all_heat_w(maps[0], below[0])[2].iter().map(|&w| f64::from(w)).sum();
     is_near(all, down, 1e-5, "of all nodes at once");
-    is_near(across, behind, 0.01, "along the board");
-    is_near(down, temperatures.to_air_w[1], 0.01, "through the board");
+    // Some of it comes back up
+    let down_at = |x: f64| flow(0, grid.nearest([x * MM, 5.0 * MM]), Way::Down).unwrap();
+    assert!(down_at(1.0) > 0.0 && down_at(3.0) < 0.0 && down > 0.0 && down < 0.1, "{down}");
+}
+
+/// The complete elliptic integral of the first kind.
+fn elliptic_k(modulus: f64) -> f64 {
+    let (mut a, mut b) = (1.0, (1.0 - modulus * modulus).sqrt());
+    while (a - b).abs() > 1e-14 * a {
+        (a, b) = (0.5 * (a + b), (a * b).sqrt());
+    }
+    PI / (2.0 * a)
+}
+
+/// Halfway between two planes, a trace is as much warmer than them as the conformal map of a stripline says. In a laminate
+/// that conducts better along than through, distances along it count for less. The edges of the trace need small cells.
+#[test]
+fn heat_gets_from_a_trace_to_the_planes_around_it() {
+    for distance in [0.1, 0.2, 0.5, 1.0] {
+        for width in [0.3, 0.5, 1.0, 3.0] {
+            let mut scene = ContinuousScene25d::new();
+            let ideal = scene.add_material(Material25d { heat_w_mk: [1e6; 2], ..Material25d::copper() });
+            let [through, along] = Material25d::fr4().heat_w_mk;
+            let fr4 = scene.add_material(Material25d::fr4());
+            let layers = ["plane", "trace", "other plane"].map(|name| {
+                let layer = scene.add_sheet(name, ideal, fr4, 1e-6);
+                if name != "other plane" {
+                    scene.add_dielectric("laminate", fr4, distance * MM);
+                }
+                layer
+            });
+            let board = rect([0.0, 0.0], [20.0, 1.0]);
+            scene.outline = Some(board.clone());
+            for plane in [layers[0], layers[2]] {
+                scene.add_shape(plane, None, board.clone());
+            }
+            let trace = rect([10.0 - 0.5 * width, 0.0], [10.0 + 0.5 * width, 1.0]);
+            scene.add_shape(layers[1], None, trace.clone());
+            let heat = scene.add_heat_source("loss", vec![(layers[1], trace)]);
+            let point = OperatingPoint { heat_w: vec![(heat, 0.01)], cooling: Some(Cooling::still_air(25.0)), ..OperatingPoint::default() };
+            let mesher = Mesher25d { heat_cell_m: Some(0.05 * MM), ..Mesher25d::default() };
+            let temperatures = SceneSolver25d::new(mesher.mesh(&scene).unwrap()).solve(&point).unwrap().temperatures.unwrap();
+            let celsius = |sheet: usize| f64::from(temperatures.celsius[sheet].1[temperatures.grid.nearest([10.0 * MM, 0.5 * MM])]);
+
+            let modulus = (0.5 * PI * width / (2.0 * distance * (along / through).sqrt())).tanh();
+            let squares = 4.0 * elliptic_k(modulus) / elliptic_k((1.0 - modulus * modulus).sqrt());
+            let expected = 0.01 / (1.0 * MM * (along * through).sqrt() * squares);
+            let what = format!("{width} mm wide, {distance} mm from the planes");
+            is_near(celsius(1) - celsius(0), expected, 0.07, &what);
+        }
+    }
+}
+
+/// The few levels within dielectrics do what many thin slices do, which empty sheets make here. Of the trace's own width,
+/// the cells show too little, so both have the same ones.
+#[test]
+fn a_few_levels_are_as_good_as_many_slices() {
+    // What each board is made of from the top: whether a sheet has the trace, a plane or nothing, and the dielectric below
+    const TRACE: char = 't';
+    const PLANE: char = 'p';
+    const EMPTY: char = '-';
+    let boards: [(&str, &[(char, f64)]); 6] = [
+        ("nothing else", &[(TRACE, 1.6)]),
+        ("2 layers", &[(TRACE, 1.5), (EMPTY, 0.0)]),
+        ("2 layers, a plane", &[(TRACE, 1.5), (PLANE, 0.0)]),
+        ("4 layers, on the top", &[(TRACE, 0.2), (PLANE, 1.1), (PLANE, 0.2), (EMPTY, 0.0)]),
+        ("4 layers, sandwiched", &[(PLANE, 0.2), (TRACE, 1.1), (EMPTY, 0.2), (PLANE, 0.0)]),
+        ("4 layers, evenly", &[(PLANE, 0.48), (TRACE, 0.48), (PLANE, 0.48), (EMPTY, 0.0)]),
+    ];
+    let rise = |board: &[(char, f64)], width: f64, slices: usize| {
+        let mut scene = ContinuousScene25d::new();
+        let (copper, fr4) = (scene.add_material(Material25d::copper()), scene.add_material(Material25d::fr4()));
+        let all = rect([0.0, 0.0], [60.0, 0.4]);
+        let trace = rect([30.0 - 0.5 * width, 0.0], [30.0 + 0.5 * width, 0.4]);
+        scene.outline = Some(all.clone());
+        let mut heat = None;
+        for &(kind, dielectric) in board {
+            let layer = scene.add_sheet("sheet", copper, fr4, THICKNESS);
+            match kind {
+                TRACE => {
+                    scene.add_shape(layer, None, trace.clone());
+                    heat = Some(scene.add_heat_source("loss", vec![(layer, trace.clone())]));
+                }
+                PLANE => scene.add_shape(layer, None, all.clone()),
+                _ => {}
+            }
+            for _ in 0..slices {
+                if dielectric > 0.0 {
+                    scene.add_dielectric("slice", fr4, dielectric * MM / slices as f64);
+                    scene.add_sheet("empty", copper, fr4, 1e-9);
+                }
+            }
+            if slices == 0 && dielectric > 0.0 {
+                scene.add_dielectric("dielectric", fr4, dielectric * MM);
+            }
+        }
+        let point = OperatingPoint { heat_w: vec![(heat.unwrap(), 0.01)], cooling: Some(Cooling::still_air(25.0)), ..OperatingPoint::default() };
+        let mesher = Mesher25d { heat_cell_m: Some(0.2 * MM), ..Mesher25d::default() };
+        let solution = SceneSolver25d::new(mesher.mesh(&scene).unwrap()).solve(&point).unwrap();
+        solution.temperatures.unwrap().hottest.celsius - 25.0
+    };
+    for (name, board) in boards {
+        for (width, limit) in [(0.2, 0.10), (0.6, 0.05), (1.8, 0.05), (5.0, 0.03)] {
+            is_near(rise(board, width, 0), rise(board, width, 40), limit, &format!("{name}, {width} mm wide"));
+        }
+    }
 }
 
 /// One solver for many operating points gives what a new one for each would.

@@ -746,7 +746,7 @@ impl PyHeatResults {
     fn new(py: Python<'_>, heat: &HeatResults) -> PyResult<Py<Self>> {
         let map = |map: &board_power::TemperatureMap| {
             let grid = Grid { origin: map.origin_m, cell_m: map.cell_m, nx: map.nx, ny: map.celsius.len() / map.nx };
-            PyTemperatureMap::new(py, map.row, grid, &map.celsius)
+            PyTemperatureMap::new(py, map.row, grid, &map.celsius, map.below.as_deref())
         };
         let hottest = heat.hottest;
         let results = Self {

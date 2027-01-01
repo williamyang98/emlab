@@ -126,16 +126,18 @@ def test_the_heat_of_a_part_gets_to_the_air() -> None:
     assert [sheet.layer for sheet in sheets] == [top.layer, bottom.layer] == [0, 2]
     assert np.array_equal(sheets[0].is_there, np.isfinite(top.celsius))
     assert np.nanmax(top.celsius) == pytest.approx(temperatures.hottest.celsius, abs=1e-3)
-    # What leaves at the bottom came through the board or through the via
-    _, _, down = sheets[0].heat_w(top.celsius, bottom.celsius)
+    # What doesn't leave at the top goes down, through the board or through the via
+    assert top.below is not None and bottom.below is None
+    _, _, down = sheets[0].heat_w(top.celsius, top.below)
     (via,), at = scene.barrels, top.grid.nearest((11 * MM, 1 * MM))
     assert sheets[0].joined_by(at) == sheets[1].joined_by(at) == 0
+    through_via = 0.5 - temperatures.to_air_w[0] - np.nansum(down)
     w_per_k = via.material.heat_w_mk[0] * via.section_m2 / scene.distance_m(0, 2)
-    through_via = w_per_k * (top.celsius[at] - bottom.celsius[at])
-    assert np.nansum(down) + through_via == pytest.approx(temperatures.to_air_w[1], rel=1e-3)
+    # It loses some to the dielectric on its way, so more than that gets into it
+    assert w_per_k * (top.celsius[at] - bottom.celsius[at]) < through_via < 0.1
     assert not np.isfinite(sheets[0].heat_w(top.celsius)[2]).any()
     # However NumPy stores them
-    again = sheets[0].heat_w(np.asfortranarray(top.celsius), bottom.celsius.astype(np.float64))
+    again = sheets[0].heat_w(np.asfortranarray(top.celsius), top.below.astype(np.float64))
     assert np.array_equal(again[2], down, equal_nan=True)
 
 

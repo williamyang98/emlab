@@ -123,7 +123,7 @@ pub struct LayerMap {
     pub sheet: SheetMap,
 }
 
-/// One copper layer of the whole board, with the dielectric next to it, row by row from the lowest y. NaN beside
+/// One copper layer of the whole board, with the dielectric right next to it, row by row from the lowest y. NaN beside
 /// the board.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TemperatureMap {
@@ -133,6 +133,9 @@ pub struct TemperatureMap {
     pub cell_m: f64,
     pub nx: usize,
     pub celsius: Vec<f32>,
+    /// Where [`HeatSheet::heat_w`](electrothermal_25d::HeatSheet::heat_w) goes down to: on the next layer, or within a
+    /// thick dielectric. `None` if nothing is below.
+    pub below: Option<Vec<f32>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

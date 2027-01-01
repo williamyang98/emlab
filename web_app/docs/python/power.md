@@ -1,7 +1,7 @@
 # Power on a board
 
 [`em_lab.board_power`](./api/board_power.md) finds what happens to a board when current flows through it: the voltage that is
-lost on the way, how the vias share the current, and how warm the copper gets. It runs on the CPU, in about two seconds
+lost on the way, how the vias share the current, and how warm the copper gets. It runs on the CPU, in about three seconds
 for a small board. [How it works](../design/board_power.md) has the details, and DC Power in the app does the same by mouse.
 
 ## A supply and its loads
@@ -29,8 +29,8 @@ for load in results.loads:
     print(f"{load.label}: {load.voltage_v:.3f} V, {1e3 * load.feed.lost_v:.1f} mV lost")
 print(f"{1e3 * results.total_w:.0f} mW lost in the board, {results.heat.hottest.celsius:.0f} C at most")
 # U6.2: 3.285 V, 14.6 mV lost
-# EXT1.2: 3.287 V, 12.9 mV lost
-# 20 mW lost in the board, 98 C at most
+# EXT1.2: 3.287 V, 12.8 mV lost
+# 20 mW lost in the board, 104 C at most
 ```
 
 - **The first pins are where the current comes out of the part, the second where it goes back.** Without the second, ground
@@ -55,7 +55,7 @@ for problem in board_power.solve(board, strict).problems:
 # +3.3V: 0.90 A of 1.23 A
 # GND: 0.78 A of 1.23 A
 # 14.6 mV lost on the way to U6.2 and back, above 8.0 mV
-# 12.9 mV lost on the way to EXT1.2 and back, above 8.0 mV
+# 12.8 mV lost on the way to EXT1.2 and back, above 8.0 mV
 ```
 
 The usual limit of a via is the current that would warm it by 10 K according to IPC-2221. `headroom` is how many times larger all
@@ -88,7 +88,7 @@ ground = next(m for m in results.layers if m.net == "GND" and m.layer == 1)
 row, column = np.unravel_index(np.nanargmax(ground.voltage_v), ground.voltage_v.shape)
 print(f"{1e3 * ground.voltage_v[row, column]:.1f} mV at the far end of ground")
 print(ground.grid.nx, ground.grid.ny, ground.voltage_v.shape)
-# 6.9 mV at the far end of ground
+# 6.8 mV at the far end of ground
 # 275 795 (795, 275)
 ```
 
@@ -130,9 +130,9 @@ solver = SceneSolver25d(board_power.mesher(warm).mesh(scene.scene))
 for amps in (1.0, 2.0, 3.0):
     solution = solver.solve(scene.point.replace(drives={0: Drive.current(amps)}))
     print(f"{amps:.0f} A: {solution.temperatures.hottest.celsius:.0f} C")
-# 1 A: 30 C
-# 2 A: 48 C
-# 3 A: 84 C
+# 1 A: 31 C
+# 2 A: 50 C
+# 3 A: 89 C
 ```
 
 `examples/demo_board_power.py` does all of this with the Olimex board.

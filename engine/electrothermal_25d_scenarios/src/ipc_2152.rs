@@ -9,16 +9,16 @@ use sim_report::{InfoRow, PlotData, PlotSeries, Report};
 
 use crate::{
     Case,
-    board::{Ends, Load, MIL, Rise, Tabs, TraceBoard},
+    board::{Ends, Load, MIL, Place, Rise, Tabs, TraceBoard},
     checks,
 };
 
 /// Through the board and along it (W/mK). Table A-3 of the standard has both for FR-4, but for polyimide only the second,
 /// so that has the same ratio.
-const FR4_W_MK: [f64; 2] = [0.299, 0.488];
-const POLYIMIDE_W_MK: [f64; 2] = [0.543 * FR4_W_MK[0] / FR4_W_MK[1], 0.543];
+pub(crate) const FR4_W_MK: [f64; 2] = [0.299, 0.488];
+pub(crate) const POLYIMIDE_W_MK: [f64; 2] = [0.543 * FR4_W_MK[0] / FR4_W_MK[1], 0.543];
 /// The boards of the charts (mm).
-const THICKNESS: f64 = 1.79;
+pub(crate) const THICKNESS: f64 = 1.79;
 /// What the two authors needed for small rises in still air, and what [`electrothermal_25d::Cooling::still_air`] has. It
 /// is the same for all of these, though a warmer board is cooled better.
 const TO_AIR_W_M2K: f64 = 10.0;
@@ -49,6 +49,10 @@ impl Chart {
         }
     }
 
+    fn place(self) -> Place {
+        if self == Self::Inner2Oz { Place::Middle } else { Place::Top }
+    }
+
     fn widths_mil(self) -> &'static [f64] {
         match self {
             Self::Outer2Oz | Self::Inner2Oz => &[25.0, 50.0, 100.0, 200.0],
@@ -76,7 +80,7 @@ impl Chart {
 
     pub(crate) fn cases(self) -> Vec<Case> {
         let case = |&width_mil: &f64| Case {
-            board: TraceBoard { is_inside: self == Self::Inner2Oz, ..test_board(width_mil, self.copper_mil()) },
+            board: TraceBoard { place: self.place(), ..test_board(width_mil, self.copper_mil()) },
             loads: CHART_RISES_K.map(|rise_k| still_air(self.amps(rise_k, width_mil))).to_vec(),
         };
         self.widths_mil().iter().map(case).collect()
@@ -142,10 +146,10 @@ fn test_board(width_mil: f64, copper_mil: f64) -> TraceBoard {
         y: 25.4,
         length: 304.8,
         width: width_mil * MIL,
-        is_inside: false,
+        place: Place::Top,
         ends: Ends::Round(5.0),
         tabs: Some(Tabs { distance: 152.4, width: 0.5, length: 10.0 }),
-        plane: None,
+        planes: Vec::new(),
         neighbour: None,
         cells: [0.25, 0.5],
     }

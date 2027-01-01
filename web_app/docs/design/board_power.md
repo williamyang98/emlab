@@ -32,7 +32,7 @@ resistance. Set `heats_board` of a load to turn its power into heat at its pads.
 | `problems` | The limits that are broken: temperature, current of a via, voltage drop, or a board that heats up without end |
 | `headroom` | How many times larger the currents could be before the first limit |
 
-The supply of the [Olimex board](#how-close-it-is) takes about 2 s.
+The supply of the [Olimex board](#how-close-it-is) takes about 3 s and 0.9 GB. A board of 100 × 80 mm with four layers takes 10 s and 2.8 GB.
 
 ## Ports
 
@@ -209,7 +209,10 @@ only needs less memory on far larger boards.
 Heat follows the same equation as current, with the temperature in place of the voltage. So the same solver finds it, with
 other sheets:
 
-- **Every layer covers the whole board**, with the copper of all nets and the dielectric next to it.
+- **Every layer covers the whole board**, with the copper of all nets and the dielectric right next to it.
+- **A dielectric that is thick has up to three layers of its own**, compared with the cells. Heat spreads sideways in all of it, but
+  has to go down first. They are thinnest next to the copper, where the heat of a narrow trace crowds. Without them, a trace
+  on a bare board was up to 36 % too cool. With them it is within 5 % of 40 even slices.
 - **Heat gets from layer to layer** through the dielectric, and through all plated holes. That is how stitching vias
   and a ground plane cool a part.
 - **It leaves to the air** at the top and the bottom, by `to_air_w_m2k` for each square metre and degree. The edges of the board don't
@@ -229,8 +232,12 @@ changes by more than 0.05 K. If each round changes more than the one before, the
   know the planes that cool the via. The temperature in the results does.
 - **The peak of the current density has no limit at a sharp inner corner.** Smaller cells give a higher one. Its map shows where
   the current crowds, but compare the temperature with a limit instead.
-- **Narrow traces need small cells for the temperature.** With cells of 0.4 mm, a trace of 0.25 mm was 8 % less warm than with 0.1 mm.
-  With 0.2 mm, the default, it was within 1 %.
+- **Narrow traces need small cells for the temperature.** With cells of 0.4 mm, a trace of 0.25 mm was 14 % less warm than with 0.1 mm.
+  With 0.2 mm, the default, it was within 3 %.
+- **So does a trace close to a plane.** What it is warmer than a plane 0.2 to 0.5 mm away is up to 17 % off with cells of 0.2 mm, and 7 % with
+  0.05 mm. The plane itself is much closer, and is most of the rise in a board without a fan.
+- **FR-4 differs.** The default of `dielectric_w_mk` is what IPC-2152 measured. [Other laminates](../validation/power#an-imported-board) make a trace
+  without copper around it a fifth less warm.
 - **A load that heats the board keeps its heat.** `headroom` then only counts the vias, as the temperature doesn't follow the
   currents alone.
 - **Left out:** the housings and heat sinks of parts, other boards and the case nearby, the wind of a fan along the board, and
@@ -246,7 +253,8 @@ changes by more than 0.05 K. If each round changes more than the one before, the
 | Trace, via and trace, added up by hand | 1.4 % |
 | Ports: two supplies on one ground, and pins that share a current, by hand | 0.2 % |
 | `em_lab.electrostatic_2d`, for the current between two round spots on a plane | 0.01 % |
-| Formula of a cooling fin, for the heat along a board | 1.6 % |
+| Formula of a cooling fin, for the heat along a board | 4 % |
+| Formula of a stripline, for the heat from a trace to the planes around it, with cells of 0.05 mm | 7 % |
 | Formula of a bare busbar that heats itself in still air | 0.1 % |
 | Olimex board, 3.3 V supply and ground: cells of 0.1 and 0.05 mm | 0.1 % |
 
@@ -256,6 +264,5 @@ The electrostatic solver is code of its own, but current in a sheet follows the 
 have square cells here, so this finds mistakes in the code rather than errors that all such cells have. Those show when the cells get smaller:
 from 0.1 to 0.025 mm the result changes by 0.02 %.
 
-How warm a trace gets is within 21 % of the charts of IPC-2152, which are measured, and within 10 % of a 3D solver, see
-[Validation](../validation/power). Those boards are cut into slices. A trace on a thick board without other copper is 25 to 35 % too
-cool [without them and with the default FR-4](../validation/power#what-these-boards-have-that-an-imported-one-doesn-t).
+How warm a trace gets is within 24 % of the charts of IPC-2152, which are measured, and 15 % up to a rise of 30 K. It is within 9 % of a 3D solver, or
+18 % for [boards with four layers](../validation/power#boards-with-four-layers). See [Validation](../validation/power).

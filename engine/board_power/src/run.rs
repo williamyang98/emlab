@@ -120,14 +120,14 @@ fn vias(config: &PowerConfig, scene: &BoardScene, solution: &Solution25d) -> Vec
 
 fn heat_results(temperatures: Temperatures) -> HeatResults {
     let grid = temperatures.grid;
-    let map = |(layer, celsius): (LayerId, Vec<f32>)| {
-        TemperatureMap { row: layer.index(), origin_m: grid.origin, cell_m: grid.cell_m, nx: grid.nx, celsius }
+    let map = |((layer, celsius), below): ((LayerId, Vec<f32>), Option<Vec<f32>>)| {
+        TemperatureMap { row: layer.index(), origin_m: grid.origin, cell_m: grid.cell_m, nx: grid.nx, celsius, below }
     };
     let hottest = temperatures.hottest;
     HeatResults {
         hottest: Hottest { celsius: hottest.celsius, position_m: hottest.position_m, row: hottest.layer.index() },
         to_air_w: temperatures.to_air_w,
-        layers: temperatures.celsius.into_iter().map(map).collect(),
+        layers: temperatures.celsius.into_iter().zip(temperatures.below).map(map).collect(),
         rounds: temperatures.rounds,
     }
 }

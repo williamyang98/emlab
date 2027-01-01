@@ -3,6 +3,7 @@
 mod coverage;
 mod electrical;
 mod gaps;
+mod stack;
 mod thermal;
 
 pub use electrical::{ElectricalMesh, SheetMesh};
@@ -81,7 +82,7 @@ impl DiscreteScene25d {
     }
 }
 
-/// A grid over the rectangle from `min` to `max`, for that many sheets.
+/// A grid over the rectangle from `min` to `max`, for that many sheets or levels.
 fn grid_over(min: [f64; 2], max: [f64; 2], cell_m: f64, sheets: usize) -> Result<Grid, ElectrothermalError> {
     let nodes = [0, 1].map(|k| ((max[k] - min[k]) / cell_m).ceil().max(1.0)).iter().product::<f64>() * sheets as f64;
     if nodes >= f64::from(u32::MAX) {

@@ -394,15 +394,15 @@ class HeatSheet:
         """Where there is a node."""
     @property
     def resistance_k_w(self) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
-        """From each node to the next in x, to the next in y, and to the one below it on the next sheet. NaN where there is
-        none."""
+        """From each node to the next in x, to the next in y, and to the one below it. That is on the next sheet, or within the
+        dielectric if that is thick. NaN where there is none."""
     def joined_by(self, node: Node) -> int | None:
         """The barrel that a node is in."""
     def heat_w(
         self, celsius: ArrayLike, below: ArrayLike | None = None
     ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
         """What flows through each of `resistance_k_w`, away from the node. `celsius` is the `TemperatureMap.celsius` of this
-        sheet, and `below` that of the next one. Without `below`, the last of the three is all NaN."""
+        sheet, and `below` is its `TemperatureMap.below`. Without `below`, the last of the three is all NaN."""
 
 
 class BridgedGap:
@@ -605,6 +605,10 @@ class TemperatureMap:
     @property
     def celsius(self) -> NDArray[np.float32]:
         """NaN where there is nothing."""
+    @property
+    def below(self) -> NDArray[np.float32] | None:
+        """One level of nodes further down, for `HeatSheet.heat_w`: on the next sheet, or within a thick dielectric. `None`
+        if nothing is below."""
 
 
 class Temperatures:

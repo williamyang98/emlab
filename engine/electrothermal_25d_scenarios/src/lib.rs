@@ -10,6 +10,7 @@ mod board;
 pub mod brooks_adam;
 mod checks;
 pub mod ipc_2152;
+pub mod multilayer;
 
 use job_pool::JobHandle;
 use sim_report::{ComparedWith, Report, Tier};
@@ -17,6 +18,7 @@ use sim_report::{ComparedWith, Report, Tier};
 use board::{HeatTrace, Rise};
 use brooks_adam::Group;
 use ipc_2152::Chart;
+use multilayer::Reference;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScenarioId {
@@ -26,11 +28,13 @@ pub enum ScenarioId {
     Ipc2152Boards,
     /// Against a 3D solver.
     BrooksAdam(Group),
+    /// Boards of four layers.
+    Multilayer(Reference),
 }
 
 impl ScenarioId {
     /// In the order to show them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Ipc2152Chart(Chart::Outer2Oz),
         Self::Ipc2152Chart(Chart::Outer3Oz),
         Self::Ipc2152Chart(Chart::Inner2Oz),
@@ -38,6 +42,9 @@ impl ScenarioId {
         Self::BrooksAdam(Group::SingleTrace),
         Self::BrooksAdam(Group::CopperNearby),
         Self::BrooksAdam(Group::TestBoard),
+        Self::Multilayer(Reference::Ipc2152),
+        Self::Multilayer(Reference::Adam),
+        Self::Multilayer(Reference::Formula),
     ];
 
     /// `<namespace>/<case>`.
@@ -50,6 +57,9 @@ impl ScenarioId {
             Self::BrooksAdam(Group::SingleTrace) => "trace_heat_3d/single",
             Self::BrooksAdam(Group::CopperNearby) => "trace_heat_3d/copper_nearby",
             Self::BrooksAdam(Group::TestBoard) => "trace_heat_3d/test_board",
+            Self::Multilayer(Reference::Ipc2152) => "four_layers/ipc_2152",
+            Self::Multilayer(Reference::Adam) => "four_layers/trace_over_planes",
+            Self::Multilayer(Reference::Formula) => "four_layers/trace_between_planes",
         }
     }
 
@@ -62,6 +72,9 @@ impl ScenarioId {
             Self::BrooksAdam(Group::SingleTrace) => "Warm trace, in TRM's 3D too",
             Self::BrooksAdam(Group::CopperNearby) => "Warm trace near copper, in TRM's 3D",
             Self::BrooksAdam(Group::TestBoard) => "IPC-2152: test board in TRM's 3D",
+            Self::Multilayer(Reference::Ipc2152) => "4 layers: IPC-2152 with planes",
+            Self::Multilayer(Reference::Adam) => "4 layers: trace over planes, in 3D",
+            Self::Multilayer(Reference::Formula) => "4 layers: trace between planes",
         }
     }
 
@@ -76,7 +89,9 @@ impl ScenarioId {
     pub fn compared_with(self) -> ComparedWith {
         match self {
             Self::Ipc2152Chart(_) | Self::Ipc2152Boards => ComparedWith::Measurement,
-            Self::BrooksAdam(_) => ComparedWith::OtherProgram,
+            Self::BrooksAdam(_) | Self::Multilayer(Reference::Adam) => ComparedWith::OtherProgram,
+            // The correction for planes, which may be calculated
+            Self::Multilayer(Reference::Ipc2152 | Reference::Formula) => ComparedWith::Formula,
         }
     }
 
@@ -85,6 +100,7 @@ impl ScenarioId {
             Self::Ipc2152Chart(chart) => chart.cases(),
             Self::Ipc2152Boards => ipc_2152::board_cases(),
             Self::BrooksAdam(group) => group.cases(),
+            Self::Multilayer(reference) => reference.cases(),
         }
     }
 
@@ -94,6 +110,7 @@ impl ScenarioId {
             Self::Ipc2152Chart(chart) => chart.report(rises),
             Self::Ipc2152Boards => ipc_2152::board_report(rises),
             Self::BrooksAdam(group) => group.report(rises),
+            Self::Multilayer(reference) => reference.report(rises),
         }
     }
 

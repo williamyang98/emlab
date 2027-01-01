@@ -40,8 +40,15 @@ enum Piece {
 
 impl Solver {
     /// `conductances` has one for each of [`Mesh::links`], and `leaks` one from each unknown to the surroundings, at 0.
-    /// `driven` has the unknowns that may have a source, which don't matter in pieces that leak.
-    pub fn new(mesh: &Mesh, conductances: &[f64], leaks: Vec<f64>, driven: &[u32]) -> Result<Self, SolveError> {
+    /// `driven` has the unknowns that may have a source, which don't matter in pieces that leak. `order` is the one to
+    /// eliminate the unknowns in, which only changes how long it takes.
+    pub fn new(
+        mesh: &Mesh,
+        conductances: &[f64],
+        leaks: Vec<f64>,
+        driven: &[u32],
+        order: Option<&[u32]>,
+    ) -> Result<Self, SolveError> {
         scope::scope!("Solver::new");
         let count = mesh.unknowns();
         let mut sets = Sets::new(count);
@@ -71,7 +78,11 @@ impl Solver {
         let mut solver = Self { free, frees: frees as usize, piece, state, leaks, cholesky: None };
         if solver.frees > 0 {
             let matrix = solver.matrix(mesh, conductances)?;
-            solver.cholesky = Some(Cholesky::new(&matrix, None).map_err(SolveError)?);
+            let order: Option<Vec<usize>> = order.map(|order| {
+                let free = order.iter().map(|&unknown| solver.free[unknown as usize]);
+                free.filter(|&free| free != NONE).map(|free| free as usize).collect()
+            });
+            solver.cholesky = Some(Cholesky::new(&matrix, order.as_deref()).map_err(SolveError)?);
         }
         Ok(solver)
     }

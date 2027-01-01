@@ -16,7 +16,6 @@
 mod copper_loss;
 mod error;
 mod grid;
-mod grid_order;
 pub mod mesher;
 mod problem;
 mod results;

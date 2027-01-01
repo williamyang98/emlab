@@ -109,7 +109,7 @@ class HeatConfig:
         ambient_c: float = 25.0,
         to_air_w_m2k: float | tuple[float, float] = 10.0,
         copper_w_mk: float = 385.0,
-        dielectric_w_mk: tuple[float, float] = (0.3, 0.8),
+        dielectric_w_mk: tuple[float, float] = (0.30, 0.49),
         cell_m: float = 0.2e-3,
         sources: Sequence[HeatSource] = (),
     ) -> HeatConfig: ...

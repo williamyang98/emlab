@@ -11,13 +11,6 @@ pub(crate) const MM: f64 = 1e-3;
 /// In mm.
 pub(crate) const MIL: f64 = 0.0254;
 
-/// The solver gives each sheet the dielectric next to it, in which heat spreads without going down first. With only the
-/// sheets that have copper, a trace on a thick board would be too cool. So empty sheets cut the board into slices, which
-/// are thin next to the trace, where heat spreads the most. These are their thicknesses, in parts.
-const SLICES: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
-/// Too thin to matter.
-const EMPTY_SHEET_M: f64 = 1e-6;
-
 /// Lengths are in mm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TraceBoard {
@@ -34,17 +27,26 @@ pub(crate) struct TraceBoard {
     pub y: f64,
     pub length: f64,
     pub width: f64,
-    /// Halfway down, instead of on the top. The two halves of the board are then mirrored, so only the lower one is solved,
-    /// with half of the trace and half of the current. No heat crosses the cut.
-    pub is_inside: bool,
+    pub place: Place,
     pub ends: Ends,
     pub tabs: Option<Tabs>,
-    /// A sheet of copper over the whole board, this far below the trace or on the bottom.
-    pub plane: Option<Plane>,
+    /// Sheets of copper over the whole board, from the top.
+    pub planes: Vec<Plane>,
     /// The gap to another trace of the same size, which has no current.
     pub neighbour: Option<f64>,
     /// The cells for the current and for the heat.
     pub cells: [f64; 2],
+}
+
+/// How deep the trace is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Place {
+    Top,
+    /// Halfway down in a board without planes. The two halves of the board are mirrored, so only the lower one is solved,
+    /// with half of the trace and half of the current. No heat crosses the cut.
+    Middle,
+    /// This far below the top.
+    Inside(f64),
 }
 
 /// Where the current gets in and out.
@@ -54,6 +56,8 @@ pub(crate) enum Ends {
     Round(f64),
     /// With sides of this length, beyond the ends of the trace.
     Square(f64),
+    /// Of this length, as wide as the trace and within it.
+    Within(f64),
 }
 
 /// Thin traces to the side, to measure the voltage between two places.
@@ -67,8 +71,8 @@ pub(crate) struct Tabs {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Plane {
     pub copper: f64,
-    /// Below the trace. `None` for the bottom.
-    pub depth: Option<f64>,
+    /// Of the dielectric above it.
+    pub depth: f64,
 }
 
 /// What is done to a board.
@@ -87,7 +91,7 @@ pub(crate) struct Rise {
     pub between_tabs: Option<f64>,
     /// In the middle of the other trace.
     pub neighbour: Option<f64>,
-    /// Below the middle of the trace.
+    /// Above or below the middle of the trace, on the first of the planes.
     pub plane: Option<f64>,
 }
 
@@ -115,40 +119,36 @@ impl TraceBoard {
 
     /// Of the thickness of the board and of the trace, and of the current.
     fn solved_part(&self) -> f64 {
-        if self.is_inside { 0.5 } else { 1.0 }
-    }
-
-    /// The dielectrics below the trace.
-    fn slices_below(&self) -> Vec<f64> {
-        let cut = |thickness: f64, parts: &[f64]| -> Vec<f64> {
-            parts.iter().map(|part| thickness * part / parts.iter().sum::<f64>()).collect()
-        };
-        match self.plane {
-            Some(Plane { depth: Some(depth), .. }) => [vec![depth], cut(self.thickness - depth, &SLICES[..3])].concat(),
-            _ => cut(self.solved_part() * self.thickness, &SLICES),
-        }
+        if self.place == Place::Middle { 0.5 } else { 1.0 }
     }
 
     fn scene(&self) -> Scene {
         let mut scene = ContinuousScene25d::new();
         let [copper, laminate] = self.material().map(|material| scene.add_material(material));
-        let below = self.slices_below();
-        let fill = if self.is_inside { laminate } else { MaterialId::AIR };
-        let trace = scene.add_sheet("trace", copper, fill, self.solved_part() * self.copper * MM);
-        let plane_at = self.plane.map(|plane| if plane.depth.is_some() { 0 } else { below.len() - 1 });
-        let mut plane_layer = None;
-        for (index, &slice) in below.iter().enumerate() {
-            scene.add_dielectric("laminate", laminate, slice * MM);
-            match self.plane.filter(|_| plane_at == Some(index)) {
-                Some(plane) => plane_layer = Some(scene.add_sheet("plane", copper, laminate, plane.copper * MM)),
-                None => _ = scene.add_sheet("empty", copper, laminate, EMPTY_SHEET_M),
+        let trace_depth = if let Place::Inside(depth) = self.place { depth } else { 0.0 };
+        let mut sheets = vec![("trace", trace_depth, self.solved_part() * self.copper)];
+        sheets.extend(self.planes.iter().map(|plane| ("plane", plane.depth, plane.copper)));
+        sheets.sort_by(|(_, a, _), (_, b, _)| a.total_cmp(b));
+        let thickness = self.solved_part() * self.thickness;
+        let (mut trace, mut planes, mut above) = (LayerId(0), Vec::new(), 0.0);
+        for (name, depth, thick) in sheets {
+            if depth > above {
+                scene.add_dielectric("laminate", laminate, (depth - above) * MM);
+                above = depth;
             }
+            let is_outside = self.place != Place::Middle && (depth == 0.0 || depth == thickness);
+            let fill = if is_outside { MaterialId::AIR } else { laminate };
+            let layer = scene.add_sheet(name, copper, fill, thick * MM);
+            if name == "trace" { trace = layer } else { planes.push(layer) }
+        }
+        if thickness > above {
+            scene.add_dielectric("laminate", laminate, (thickness - above) * MM);
         }
 
         let board = rect([0.0, 0.0], self.size);
         scene.outline = Some(board.clone());
-        if let Some(plane) = plane_layer {
-            scene.add_shape(plane, None, board);
+        for &plane in &planes {
+            scene.add_shape(plane, None, board.clone());
         }
         let net = scene.add_net("trace");
         let [left, right] = self.ends_x();
@@ -164,6 +164,8 @@ impl TraceBoard {
             }
             Ends::Square(side) => [left - side, right]
                 .map(|x| rect([x, self.y - 0.5 * side], [x + side, self.y + 0.5 * side])),
+            Ends::Within(long) => [left, right - long]
+                .map(|x| rect([x, self.y - 0.5 * self.width], [x + long, self.y + 0.5 * self.width])),
         };
         for end in &ends {
             scene.add_shape(trace, net, end.clone());
@@ -183,7 +185,7 @@ impl TraceBoard {
             let far = self.y + 0.5 * self.width + tabs.length - tabs.width;
             add_port(&mut scene, "tabs", trace, net, places.map(|x| tab(x, far)))
         });
-        Scene { scene, supply, between_tabs, trace, plane: plane_layer }
+        Scene { scene, supply, between_tabs, trace, plane: planes.first().copied() }
     }
 
     fn ends_x(&self) -> [f64; 2] {
@@ -211,7 +213,7 @@ impl TraceBoard {
             None => None,
         };
         let middle = 0.5 * self.size[0];
-        let to_top = if self.is_inside { 0.0 } else { 1.0 };
+        let to_top = if self.place == Place::Middle { 0.0 } else { 1.0 };
         let solve = |&Load { amps, to_air_w_m2k }: &Load| {
             check()?;
             let amps = self.solved_part() * amps;

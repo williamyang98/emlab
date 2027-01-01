@@ -32,10 +32,7 @@ def rise_between_tabs_k(width_m: float, copper_m: float, amps: float) -> float:
     (length, height), y = BOARD_M, BOARD_M[1] / 2
     scene = ContinuousScene25d()
     top = scene.add_sheet("top", copper_m)
-    # The solver gives each sheet the dielectric next to it, so empty sheets cut this thick one into slices
-    for part in (1, 2, 4, 8):
-        scene.add_dielectric("laminate", 1.79 * MM * part / 15, POLYIMIDE)
-        scene.add_sheet("empty", 1e-6, fill=POLYIMIDE)
+    scene.add_dielectric("laminate", 1.79 * MM, POLYIMIDE)
     scene.outline = PlanarShape.rect((0, 0), (length, height))
 
     start, end = length / 2 - 152.4 * MM, length / 2 + 152.4 * MM

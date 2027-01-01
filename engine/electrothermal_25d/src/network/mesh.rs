@@ -1,5 +1,7 @@
 //! A network as unknowns with conductances between them.
 
+use sparse_cholesky::grid_order;
+
 use super::{Contact, Footprint, Grid, Network};
 
 const NONE: u32 = u32::MAX;
@@ -263,6 +265,25 @@ impl Mesh {
         Some(self.of_node[sheet * self.grid.nodes() + node]).filter(|&unknown| unknown != NONE)
     }
 
+    /// The order to eliminate the unknowns in, for sheets that are joined all over. What is above each other goes together,
+    /// and something that is in several places goes with the last of them.
+    pub fn order_by_place(&self) -> Vec<u32> {
+        let nodes = self.grid.nodes();
+        let places: Vec<Option<usize>> = (0..nodes).map(Some).collect();
+        let mut is_left = vec![true; self.unknowns()];
+        let mut order = Vec::with_capacity(is_left.len());
+        for node in grid_order(self.grid.nx, self.grid.ny, &places).into_iter().rev() {
+            for &unknown in self.of_node[node..].iter().step_by(nodes) {
+                if unknown != NONE && std::mem::take(&mut is_left[unknown as usize]) {
+                    order.push(unknown);
+                }
+            }
+        }
+        order.extend((0..is_left.len() as u32).filter(|&unknown| is_left[unknown as usize]));
+        order.reverse();
+        order
+    }
+
     pub fn at_post(&self, post: usize) -> u32 {
         self.of_post[post]
     }
@@ -327,4 +348,33 @@ fn nodes_of(grid: &Grid, footprint: &Footprint) -> (Vec<usize>, bool) {
     let p = grid.position(nearest);
     let is_in_cell = (0..2).all(|k| (p[k] - center[k]).abs() < 0.5001 * grid.cell_m);
     (if is_in_cell { vec![nearest] } else { Vec::new() }, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::{Between, Post, Sheet};
+
+    #[test]
+    fn each_unknown_is_in_the_order_once() {
+        let grid = Grid { origin: [0.0; 2], cell_m: 1.0, nx: 7, ny: 5 };
+        let sheet = Sheet { to_next_x: vec![1.0; 35], to_next_y: vec![1.0; 35] };
+        // One post has several nodes, and the other one none
+        let contact = |x: f64, radius_m: f64| Contact { sheet: 1, footprint: Footprint::Disc { center: [x, 2.0], radius_m } };
+        let posts = [(3.0, 1.5), (50.0, 0.1)].map(|(x, radius)| Post { contacts: vec![contact(x, radius)] });
+        let mesh = Mesh::new(&Network {
+            grid,
+            sheets: vec![sheet.clone(), sheet],
+            posts: posts.into(),
+            links: Vec::new(),
+            joins: Vec::new(),
+            watched: 0,
+            between: vec![Between { sheets: [0, 1], conductance: vec![1.0; 35] }],
+            exposed: Vec::new(),
+        });
+        assert!(mesh.unknowns() < 70);
+        let mut order = mesh.order_by_place();
+        order.sort_unstable();
+        assert!(order.into_iter().eq(0..mesh.unknowns() as u32));
+    }
 }

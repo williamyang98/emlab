@@ -31,9 +31,9 @@ pub struct HeatLayer {
 /// What the heat flows in: all of the board, with its dielectrics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeatNetwork {
-    /// From the top. Each has half of the dielectric between it and the next one.
+    /// From the top. Each has the dielectric next to it, unless that is thick.
     pub layers: Vec<HeatLayer>,
-    /// How many nodes there are, and how many resistors between them, also through the board and its vias.
+    /// How many nodes there are, and how many resistors between them, also within the dielectrics, through the board and in its vias.
     pub size: [usize; 2],
 }
 

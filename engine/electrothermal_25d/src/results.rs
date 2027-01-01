@@ -187,8 +187,8 @@ pub struct HeatSheet {
     pub grid: Grid,
     /// Where there is a node.
     pub is_there: Vec<bool>,
-    /// From each node to the next in x, to the next in y, and to the one below it on the next sheet (K/W). NaN where
-    /// there is none.
+    /// From each node to the next in x, to the next in y, and to the one below it (K/W). That is on the next sheet, or
+    /// within the dielectric if that is thick. NaN where there is none.
     pub resistance_k_w: [Vec<f32>; 3],
     /// The nodes that are one with others, as they are in a barrel, in order.
     pub joined: Vec<(u32, BarrelId)>,
@@ -201,7 +201,7 @@ impl HeatSheet {
     }
 
     /// What flows through the resistor from a node (W), and is positive away from it. `celsius` is [`Temperatures::celsius`]
-    /// of this sheet, and `below` that of the next one, which only [`Way::Down`] needs. `None` if there is no resistor.
+    /// of this sheet, and `below` is [`Temperatures::below`], which only [`Way::Down`] needs. `None` if there is no resistor.
     pub fn heat_w(&self, node: usize, way: Way, celsius: &[f32], below: Option<&[f32]>) -> Option<f64> {
         let resistance = self.resistance(node, way)?;
         let there = match way {
@@ -302,6 +302,9 @@ pub struct Temperatures {
     pub grid: Grid,
     /// Of each sheet with the dielectric next to it, by [`Grid::index`]. NaN where there is nothing.
     pub celsius: Vec<(LayerId, Vec<f32>)>,
+    /// For each of them, one level of nodes further down: on the next sheet, or within a thick dielectric. `None` if
+    /// nothing is below.
+    pub below: Vec<Option<Vec<f32>>>,
     /// How many times the current was solved with warmer copper.
     pub rounds: usize,
     /// `false` if warmer copper loses more power, which makes it warmer still, and this never settles or only far beyond

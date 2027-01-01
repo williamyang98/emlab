@@ -328,12 +328,14 @@ pub struct PyTemperatureMap {
     layer: usize,
     grid: PyGrid,
     celsius: Py<PyArray2<f32>>,
+    below: Option<Py<PyArray2<f32>>>,
 }
 
 impl PyTemperatureMap {
-    pub(crate) fn new(py: Python<'_>, layer: usize, grid: Grid, celsius: &[f32]) -> PyResult<Py<Self>> {
-        let celsius = array2(py, grid.ny, grid.nx, celsius.to_vec()).unbind();
-        Py::new(py, Self { layer, grid: PyGrid { inner: grid }, celsius })
+    pub(crate) fn new(py: Python<'_>, layer: usize, grid: Grid, celsius: &[f32], below: Option<&[f32]>) -> PyResult<Py<Self>> {
+        let array = |map: &[f32]| array2(py, grid.ny, grid.nx, map.to_vec()).unbind();
+        let (celsius, below) = (array(celsius), below.map(array));
+        Py::new(py, Self { layer, grid: PyGrid { inner: grid }, celsius, below })
     }
 }
 
@@ -366,13 +368,13 @@ impl PySolution25d {
         let inner = Arc::new(solution);
         let names = inner.sheets.iter().map(|sheet| nets[sheet.net.index()].clone()).collect();
         let temperatures = inner.temperatures.as_ref().map(|of| {
-            let map = |(layer, celsius): &(electrothermal_25d::LayerId, Vec<f32>)| {
-                PyTemperatureMap::new(py, layer.index(), of.grid, celsius)
+            let map = |((layer, celsius), below): (&(electrothermal_25d::LayerId, Vec<f32>), &Option<Vec<f32>>)| {
+                PyTemperatureMap::new(py, layer.index(), of.grid, celsius, below.as_deref())
             };
             let temperatures = PyTemperatures {
                 hottest: of.hottest.into(),
                 to_air_w: of.to_air_w.into(),
-                layers: of.celsius.iter().map(map).collect::<PyResult<_>>()?,
+                layers: of.celsius.iter().zip(&of.below).map(map).collect::<PyResult<_>>()?,
                 rounds: of.rounds,
                 is_settled: of.is_settled,
             };

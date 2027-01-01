@@ -8,7 +8,7 @@ use sim_report::{InfoRow, Report};
 
 use crate::{
     Case,
-    board::{Ends, Load, MIL, Plane, Rise, Tabs, TraceBoard},
+    board::{Ends, Load, MIL, Place, Plane, Rise, Tabs, TraceBoard},
     checks,
 };
 
@@ -55,10 +55,10 @@ fn trace() -> TraceBoard {
         y: 17.5,
         length: 152.4,
         width: 200.0 * MIL,
-        is_inside: false,
+        place: Place::Top,
         ends: Ends::Square(5.0),
         tabs: None,
-        plane: None,
+        planes: Vec::new(),
         neighbour: None,
         cells: [0.5, 0.5],
     }
@@ -67,8 +67,8 @@ fn trace() -> TraceBoard {
 impl Group {
     fn simulations(self) -> Vec<Simulation> {
         let simulation = |name, board, peak_k| Simulation { name, board, load: FIFTEEN_A, peak_k, nearby_k: None };
-        let bottom = Some(Plane { copper: ONE_OZ, depth: None });
-        let below = Some(Plane { copper: ONE_OZ, depth: Some(10.0 * MIL) });
+        let bottom = vec![Plane { copper: ONE_OZ, depth: trace().thickness }];
+        let below = vec![Plane { copper: ONE_OZ, depth: 10.0 * MIL }];
         let neighbour = Some(8.0 * MIL);
         match self {
             Self::SingleTrace => {
@@ -83,16 +83,16 @@ impl Group {
                 ]
             }
             Self::CopperNearby => vec![
-                simulation("Plane on the bottom", TraceBoard { plane: bottom, ..trace() }, 47.9),
+                simulation("Plane on the bottom", TraceBoard { planes: bottom, ..trace() }, 47.9),
                 Simulation {
                     nearby_k: Some(28.1),
-                    ..simulation("10 mil above a plane", TraceBoard { plane: below, ..trace() }, 33.7)
+                    ..simulation("10 mil above a plane", TraceBoard { planes: below.clone(), ..trace() }, 33.7)
                 },
                 Simulation {
                     nearby_k: Some(51.5),
-                    ..simulation("8 mil beside a trace", TraceBoard { neighbour, ..trace() }, 84.9)
+                    ..simulation("8 mil beside a trace", TraceBoard { neighbour, cells: [0.5, 0.2], ..trace() }, 84.9)
                 },
-                simulation("Both", TraceBoard { neighbour, plane: below, ..trace() }, 33.4),
+                simulation("Both", TraceBoard { neighbour, planes: below, ..trace() }, 33.4),
             ],
             Self::TestBoard => {
                 let tabs = Some(Tabs { distance: 150.0, width: 0.6, length: 9.0 });

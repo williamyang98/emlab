@@ -169,7 +169,7 @@ impl SceneSolver25d {
                 }
             }
             last => {
-                let solver = Solver::new(mesh, &conductances, vec![0.0; mesh.unknowns()], &driven)?;
+                let solver = Solver::new(mesh, &conductances, vec![0.0; mesh.unknowns()], &driven, None)?;
                 *last = Some(Electrical { solver, driven, is_cold });
             }
         }
@@ -190,7 +190,7 @@ impl SceneSolver25d {
         if self.thermal.as_ref().is_none_or(|last| last.to_air_w_m2k != to_air) {
             let conductances: Vec<f64> = mesh.mesh.links.iter().map(|link| link.conductance).collect();
             let leaks = mesh.mesh.exposed_m2.iter().map(|[top, bottom]| top * to_air[0] + bottom * to_air[1]).collect();
-            let solver = Solver::new(&mesh.mesh, &conductances, leaks, &[])?;
+            let solver = Solver::new(&mesh.mesh, &conductances, leaks, &[], Some(&mesh.mesh.order_by_place()))?;
             self.thermal = Some(Thermal { solver, to_air_w_m2k: to_air });
         }
         let mut given = vec![0.0; mesh.mesh.unknowns()];
@@ -340,7 +340,7 @@ impl Warmth<'_> {
         let maps = mesh.layers.iter().enumerate().map(|(sheet, &layer)| {
             let mut map = vec![f32::NAN; grid.nodes()];
             for node in (0..grid.nodes()).filter(|&node| mesh.is_there[sheet][node]) {
-                let Some(unknown) = mesh.mesh.at_node(sheet, node) else { continue };
+                let Some(unknown) = mesh.unknown(sheet, node) else { continue };
                 let celsius = cooling.ambient_c + rises[unknown as usize];
                 map[node] = celsius as f32;
                 if celsius > hottest.celsius {
@@ -350,11 +350,17 @@ impl Warmth<'_> {
             (layer, map)
         });
         let celsius = maps.collect();
+        let below = (0..mesh.layers.len()).map(|sheet| {
+            let of = |node| mesh.unknown_below(sheet, node).map_or(f32::NAN, |unknown| (cooling.ambient_c + rises[unknown as usize]) as f32);
+            let map: Vec<f32> = (0..grid.nodes()).map(of).collect();
+            map.iter().any(|celsius| celsius.is_finite()).then_some(map)
+        });
+        let below = below.collect();
         let to_air = |face: usize| -> f64 {
             let all = mesh.mesh.exposed_m2.iter().zip(rises).filter(|(exposed, _)| exposed[face] > 0.0);
             all.map(|(exposed, rise)| exposed[face] * cooling.to_air_w_m2k[face] * rise).sum()
         };
-        Temperatures { hottest, to_air_w: [to_air(0), to_air(1)], grid, celsius, rounds: *rounds, is_settled: *is_settled }
+        Temperatures { hottest, to_air_w: [to_air(0), to_air(1)], grid, celsius, below, rounds: *rounds, is_settled: *is_settled }
     }
 }
 

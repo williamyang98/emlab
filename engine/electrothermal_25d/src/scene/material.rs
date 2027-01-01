@@ -23,9 +23,14 @@ impl Material25d {
         Self { name: name.into(), conductivity_s_m: 0.0, resistance_per_k: 0.0, heat_w_mk: [through_w_mk, along_w_mk] }
     }
 
-    /// Conducts heat better along the board, where the glass fibres help.
+    /// Conducts heat better along the board, where the glass fibres help. Both are from table A-3 of IPC-2152, which
+    /// measured them for its charts.
+    ///
+    /// Laminates differ. Another measurement has 0.8 W/mK along a board of 1.6 mm ([J. E. Graebner,
+    /// 1995](https://www.electronics-cooling.com/1995/10/thermal-conductivity-of-printed-wiring-boards/)), with which a
+    /// narrow trace without copper around it gets about a fifth less warm.
     pub fn fr4() -> Self {
-        Self::insulator("FR4", 0.3, 0.8)
+        Self::insulator("FR4", 0.30, 0.49)
     }
 
     /// Standing still, as in a gap that is too thin for it to move.

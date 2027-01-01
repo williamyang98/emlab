@@ -56,7 +56,7 @@ pub(super) enum NetLayer<'a> {
     Current(&'a LayerMap),
     Heat {
         layer: &'a HeatLayer,
-        /// If it is solved: of its nodes, and of those of the layer below.
+        /// If it is solved: of its nodes, and of those below them.
         celsius: Option<&'a [f32]>,
         below: Option<&'a [f32]>,
     },
