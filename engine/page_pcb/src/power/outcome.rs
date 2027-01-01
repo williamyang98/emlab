@@ -217,8 +217,13 @@ impl PcbImportPage {
                 }
                 1 => _ = ui.label(&via.net),
                 2 => _ = ui.label(format!("{:.2} mm", 1e3 * via.drill_diameter_m)),
+                3 if via.is_joined() => {
+                    let why = "Current goes in or out at this pin. Its solder and lead carry it too, so that of the hole isn't known";
+                    _ = ui.label("In a pin").on_hover_text(why);
+                }
                 3 => _ = ui.label(milli(via.current_a, "A")),
                 4 => _ = ui.label(milli(via.limit_a, "A")),
+                5 | 6 if via.is_joined() => {}
                 5 => _ = ui::tone_label(ui, load_tone(share), format!("{:.0} %", 100.0 * share)),
                 6 => _ = ui.label(milli(via.power_w, "W")),
                 _ => _ = ui.label(via.temperature_c.map_or_else(String::new, |celsius| format!("{celsius:.1} °C"))),

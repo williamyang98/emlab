@@ -18,11 +18,15 @@ use pcb_import::CopperShape;
 type Window<'a> = Harness<'a, PcbImportPage>;
 
 fn window<'a>(task: Task) -> Window<'a> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
+    window_of(load_gerber_dir(&dir, None, BadFiles::Reject).unwrap(), task)
+}
+
+fn window_of<'a>(board: PcbBoard, task: Task) -> Window<'a> {
     let rs = kittest::shared_render_state();
     preview3d::install(&rs);
     let mut page = PcbImportPage::new(&rs);
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
-    page.set_board(load_gerber_dir(&dir, None, BadFiles::Reject).unwrap(), "test");
+    page.set_board(board, "test");
     page.open_tab(Tool::Power, ToolTab::Viewer);
     page.power.task = task;
     Harness::builder()
@@ -188,6 +192,45 @@ fn gpu_power_maps_are_on_the_copper_in_3d() {
     let via = h.state().power.solved.as_ref().unwrap().results.vias[0].clone();
     click_at(&mut h, (via.position_m, via.position_m));
     assert_eq!(h.state().power.selected_via, Some(0));
+}
+
+/// The pin has a pad on every layer, as in a KiCad file, so its hole is part of one node and has no resistors.
+#[test]
+fn gpu_power_still_shows_the_holes_of_pins_once_it_is_solved() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
+    let mut board = load_gerber_dir(&dir, None, BadFiles::Reject).unwrap();
+    let (.., pad) = ports::pads(&board, "+3.3V").find(|(name, ..)| name == "EXT1.2").unwrap();
+    let pad = pad.clone();
+    for layer in &mut board.layers {
+        layer.features.push(pad.clone());
+    }
+    let mut h = window_of(board, Task::Path);
+    h.run_steps(3);
+    click_pin(&mut h, "+3.3V", "L2.2");
+    click_pin(&mut h, "+3.3V", "EXT1.2");
+    calculate(&mut h);
+
+    let page = h.state();
+    let vias = &page.power.solved.as_ref().unwrap().results.vias;
+    let (min, max) = pad.shape.aabb();
+    let of_pin = |via: &&board_power::ViaResult| (0..2).all(|k| (min[k]..=max[k]).contains(&via.position_m[k]));
+    let hole = vias.iter().find(of_pin).unwrap();
+    assert!(hole.is_joined());
+    let mut paints = BTreeMap::new();
+    egui::__run_test_ui(|ui| paints = page.via_paints(ui));
+    assert_eq!(paints.len(), vias.len());
+    let spans = page.board.stackup.z_spans_from_bottom();
+    for (drill, paint) in &paints {
+        // Without a gap from the top to the bottom
+        let drill = &page.board.drills[*drill];
+        assert_eq!(paint.parts[0].z_m[1], spans[drill.start_layer].1);
+        assert_eq!(paint.parts.last().unwrap().z_m[0], spans[drill.end_layer].0);
+        assert!(paint.parts.windows(2).all(|parts| parts[0].z_m[0] == parts[1].z_m[1]));
+    }
+    // It is neither within its limit nor above it
+    let of_hole = &paints[&hole.drill.unwrap()];
+    assert_eq!(of_hole.color, layer_maps::UNKNOWN);
+    assert!(paints.values().any(|paint| paint.color != layer_maps::UNKNOWN));
 }
 
 #[test]

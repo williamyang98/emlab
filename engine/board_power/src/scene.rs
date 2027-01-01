@@ -137,8 +137,8 @@ fn add_layers(scene: &mut ContinuousScene25d, board: &PcbBoard, config: &PowerCo
     coppers
 }
 
-/// The first and the last row with copper that a plated hole joins.
-fn rows_reached(board: &PcbBoard, hole: &DrillHole) -> Option<[usize; 2]> {
+/// The first and the last row with copper that a plated hole joins. `None` if it isn't a barrel in the scene.
+pub fn rows_reached(board: &PcbBoard, hole: &DrillHole) -> Option<[usize; 2]> {
     let [mut top, mut bottom] = [hole.start_layer.min(hole.end_layer), hole.start_layer.max(hole.end_layer)];
     if let Some(stop) = hole.backdrill_to_layer {
         // The end that is drilled out is the one that is closer

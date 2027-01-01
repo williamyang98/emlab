@@ -308,6 +308,33 @@ fn a_via_is_one_resistor_for_each_dielectric() {
     assert!(via.stretches.iter().all(|s| (s.current_a - 1.0).abs() < 1e-6), "all of it goes down: {via:?}");
 }
 
+/// As in a KiCad file, where a pin has a pad on every layer. Gerber files often have only the two outer ones.
+#[test]
+fn the_hole_of_a_pin_has_no_current_of_its_own() {
+    let mut board = bare([20.0, 5.0]);
+    for (at, layer) in board.layers.iter_mut().enumerate() {
+        layer.features.push(pad(("J1", "1"), [0.0, 2.0], [1.0, 3.0], "SIG"));
+        if at < 2 {
+            layer.features.push(pad(("J1", "2"), [19.0, 2.0], [20.0, 3.0], "SIG"));
+        }
+        if at == 0 || at == 3 {
+            layer.features.push(CopperFeature::rect_pour([0.0, 2.0 * MM], [20.0 * MM, 3.0 * MM], "SIG"));
+        }
+    }
+    board.drills = vec![via(0.5, 2.5, "SIG"), via(19.5, 2.5, "SIG")];
+    let results = analyze(&board, &PowerConfig::inject(1.0, Place::pin("J1.1"), Place::pin("J1.2"))).unwrap();
+    let of = |drill: usize| results.vias.iter().find(|via| via.drill == Some(drill)).unwrap();
+    let (on_all, on_two) = (of(0), of(1));
+    assert!(on_all.is_joined() && on_all.current_a == 0.0);
+    assert!(on_all.temperature_c.is_some(), "the hole is still there for the heat");
+    // Only the two upper pads are one node. What the lowest layer carries comes up through the rest of the hole
+    assert!(!on_two.is_joined());
+    assert_eq!(on_two.stretches.iter().map(|stretch| stretch.rows).collect::<Vec<_>>(), [[2, 4], [4, 6]]);
+    let strip_ohm = 18.0 * PER_SQUARE;
+    let hole_ohm: f64 = on_two.stretches.iter().map(|stretch| stretch.resistance_ohm).sum();
+    is_near(on_two.current_a, strip_ohm / (2.0 * strip_ohm + hole_ohm), 0.03, "current in the lower part");
+}
+
 /// 20 mm wide, with a strip of 1 mm for each of `nets`, 35 squares from `A1` to `B1` and so on. The first is ground.
 fn strips(nets: &[&str]) -> PcbBoard {
     let mut board = bare([41.0, 20.0]);

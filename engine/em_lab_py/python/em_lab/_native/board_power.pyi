@@ -361,14 +361,15 @@ class ViaResult:
     def drill_diameter_m(self) -> float: ...
     @property
     def current_a(self) -> float:
-        """Between the two layers where it carries the most."""
+        """Between the two layers where it carries the most. 0 without `stretches`."""
     @property
     def limit_a(self) -> float: ...
     @property
     def power_w(self) -> float: ...
     @property
     def stretches(self) -> list[Stretch]:
-        """From the top."""
+        """From the top. Those between layers whose pads a port or a part joins are left out, as solder and the lead carry
+        the current there too."""
     @property
     def temperature_c(self) -> float | None:
         """`None` without `PowerConfig.heat`."""

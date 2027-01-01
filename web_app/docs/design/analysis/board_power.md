@@ -119,7 +119,9 @@ DC Power on the PCB Import page does the same without code. On its Viewer tab:
 a net works, as if a probe touched it.
 
 The rings of the vias are green up to 80 % of their limit, yellow up to it, and red above. A click on a via or on a row of the
-problems shows it on the board. In 3D, each part of a via between two layers has the colour of its own current. Cooling, limits and the plating of the vias are in Cooling and Limits.
+problems shows it on the board. In 3D, each part of a via between two layers has the colour of its own current.
+The hole of a pin where current goes in or out is grey: its pads are one node, as solder and the lead carry the current too, so that of the
+hole isn't known. Cooling, limits and the plating of the vias are in Cooling and Limits.
 
 The colours of the temperature start at that of the air, and span at least 10 K. A board that hardly warms up is all in one
 colour.

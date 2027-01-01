@@ -31,7 +31,7 @@ pub use results::{
     ViaResult, ViaStretch,
 };
 pub use run::analyze;
-pub use scene::BoardScene;
+pub use scene::{BoardScene, rows_reached};
 pub use summary::{CopperUse, PowerBalance};
 
 use electrothermal_25d::ElectrothermalError;

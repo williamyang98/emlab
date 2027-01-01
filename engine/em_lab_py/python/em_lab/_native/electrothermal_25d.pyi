@@ -583,7 +583,7 @@ class BarrelState:
         """Where it is hottest. `None` without cooling."""
     @property
     def stretches(self) -> list[Stretch]:
-        """From the top."""
+        """From the top. Those between sheets that a contact joins into one node are left out."""
     def __eq__(self, other: object, /) -> bool: ...
 
 

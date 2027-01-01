@@ -270,7 +270,7 @@ pub struct Stretch {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BarrelState {
-    /// From the top.
+    /// From the top. Those between sheets that a contact joins into one node are left out.
     pub stretches: Vec<Stretch>,
     /// Where it is hottest. `None` without cooling.
     pub celsius: Option<f64>,

@@ -529,7 +529,11 @@ impl PcbImportPage {
     /// The current in a via of the result, with its limit.
     pub(super) fn via_text(&self, via: usize) -> Option<String> {
         let via = self.power.solved.as_ref()?.results.vias.get(via)?;
-        let mut text = format!("{} of {} allowed", milli(via.current_a, "A"), milli(via.limit_a, "A"));
+        let mut text = if via.is_joined() {
+            "Hole of a pin".to_owned()
+        } else {
+            format!("{} of {} allowed", milli(via.current_a, "A"), milli(via.limit_a, "A"))
+        };
         if let Some(celsius) = via.temperature_c {
             text += &format!(" · {celsius:.1} °C");
         }

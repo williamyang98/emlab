@@ -93,14 +93,22 @@ pub struct ViaResult {
     pub net: String,
     pub position_m: [f64; 2],
     pub drill_diameter_m: f64,
-    /// Between the two layers where it carries the most (A).
+    /// Between the two layers where it carries the most (A). 0 if [`Self::is_joined`].
     pub current_a: f64,
     pub limit_a: f64,
     pub power_w: f64,
-    /// From the top.
+    /// From the top. Those between layers whose pads a port or a part joins are left out.
     pub stretches: Vec<ViaStretch>,
     /// `None` without [`crate::PowerConfig::heat`].
     pub temperature_c: Option<f64>,
+}
+
+impl ViaResult {
+    /// Whether it is the hole of a pin that a port or a part joins on all layers. Solder and the lead carry the current
+    /// too, so that of the barrel isn't known.
+    pub fn is_joined(&self) -> bool {
+        self.stretches.is_empty()
+    }
 }
 
 /// One of [`crate::PowerConfig::parts`].

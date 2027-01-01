@@ -22,7 +22,7 @@ pub(super) struct CellMap<'a> {
 }
 
 /// Of copper whose value isn't known.
-const UNKNOWN: Color32 = Color32::from_gray(115);
+pub(super) const UNKNOWN: Color32 = Color32::from_gray(115);
 
 impl CellMap<'_> {
     pub(super) fn at(&self, [x, y]: [f64; 2]) -> Option<f32> {

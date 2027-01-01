@@ -22,10 +22,10 @@ use crate::{
     PcbImportPage, Tool, ToolTab,
     board_canvas::{BoardView, CanvasFrame, HoveredItem, ViaPaint},
     draw::{BoardColors, draw_label_pill, layer_color},
-    layer_maps::{CellLook, CellMap, LayerMaps},
+    layer_maps::{CellLook, CellMap, LayerMaps, UNKNOWN},
     preview3d::BarrelPart,
 };
-use board_power::{HeatLayer, LayerMap, PowerResults, TemperatureMap, ViaResult, ViaStretch};
+use board_power::{HeatLayer, LayerMap, PowerResults, TemperatureMap, ViaResult, rows_reached};
 use pcb_import::PcbBoard;
 use pcb_stackup::{PcbTheme, ui::active_pcb_theme};
 
@@ -428,24 +428,33 @@ impl PcbImportPage {
     }
 
     /// The vias of the result in the colour of how they stand with their limit. Seen from the side, each part between two
-    /// layers has its own.
+    /// layers has its own. Where a pin joins them, the current isn't known.
     pub(crate) fn via_paints(&self, ui: &egui::Ui) -> BTreeMap<usize, ViaPaint> {
         let spans = self.board.stackup.z_spans_from_bottom();
         let paint = |via: &ViaResult| {
             let color = |current_a: f64| load_tone(current_a.abs() / via.limit_a).in_ui(ui);
-            let last = via.stretches.len().saturating_sub(1);
-            let part = |(index, stretch): (usize, &ViaStretch)| {
-                let [upper, lower] = stretch.rows.map(|row| spans[row]);
+            let drill = via.drill?;
+            let [top, bottom] = rows_reached(&self.board, &self.board.drills[drill])?;
+            let mut rows: Vec<usize> = self.board.layers.iter().map(|layer| layer.stackup_row).collect();
+            rows.retain(|row| (top..=bottom).contains(row));
+            rows.sort_unstable();
+            rows.dedup();
+            let last = rows.len() - 2;
+            let part = |(index, rows): (usize, &[usize])| {
+                let [upper, lower] = [spans[rows[0]], spans[rows[1]]];
                 let middle = |(low, high): (f64, f64)| 0.5 * (low + high);
                 let z_m = [
                     if index == last { lower.0 } else { middle(lower) },
                     if index == 0 { upper.1 } else { middle(upper) },
                 ];
-                let [r, g, b, _] = color(stretch.current_a).to_array().map(|c| f32::from(c) / 255.0);
+                let stretch = via.stretches.iter().find(|stretch| stretch.rows == rows);
+                let color = stretch.map_or(UNKNOWN, |stretch| color(stretch.current_a));
+                let [r, g, b, _] = color.to_array().map(|c| f32::from(c) / 255.0);
                 BarrelPart { z_m, color: [r, g, b] }
             };
-            let parts = via.stretches.iter().enumerate().map(part).collect();
-            Some((via.drill?, ViaPaint { color: color(via.current_a), parts }))
+            let parts = rows.windows(2).enumerate().map(part).collect();
+            let ring = if via.is_joined() { UNKNOWN } else { color(via.current_a) };
+            Some((drill, ViaPaint { color: ring, parts }))
         };
         self.power.solved.iter().flat_map(|solved| &solved.results.vias).filter_map(paint).collect()
     }
