@@ -22,7 +22,7 @@ use crate::{
     highlight::Highlight,
     ports::{middle, pads, pin_name, pins},
 };
-use board_power::{AnalyzePower, HeatConfig, LayerMap, Place, PowerConfig, PowerResults, Problem, Terminal};
+use board_power::{AnalyzePower, HeatConfig, Place, PowerConfig, PowerResults, Problem, Terminal};
 use map::{Pictures, PowerMap};
 use mesh_view::MeshPart;
 use pcb_import::{PcbBoard, Polarity};
@@ -82,7 +82,7 @@ pub(super) struct SolvedPower {
 impl SolvedPower {
     fn new(config: PowerConfig, board: Shared<PcbBoard>, title: String, results: PowerResults) -> Self {
         Self {
-            copper_shares: results.layers.iter().map(LayerMap::copper_share).collect(),
+            copper_shares: results.layers.iter().map(|layer| layer.sheet.copper_share()).collect(),
             network_size: results.network_size(),
             narrow_share: mesh_view::narrow_share(&results),
             pictures: Pictures::default(),

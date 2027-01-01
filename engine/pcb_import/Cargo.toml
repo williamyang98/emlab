@@ -13,6 +13,7 @@ job_pool = { path = "../job_pool" }
 # Pinned, as it is new and changes a lot. Only `kicad.rs` uses it
 kicad-pcb = "=0.1.1"
 pcb_stackup = { path = "../pcb_stackup" }
+planar_shapes = { path = "../planar_shapes" }
 rf_math = { path = "../rf_math" }
 # `rc`: the fields of a via are shared
 serde = { workspace = true, features = ["rc"] }

@@ -1,9 +1,23 @@
-//! What is solved: sheets on a grid, and what touches them.
+//! Steady flow in stacked thin sheets that are joined in places: of current, driven by voltage, or of heat, driven by
+//! temperature. Both follow the same equation, so this calls what flows the *flow*, and what drives it the *potential*.
+//!
+//! ```text
+//! Network ──► Mesh ──► Solver ──► the potential of each unknown
+//! ```
+//!
+//! It knows no materials and no scenes. The matrix is factorised, so that other sources take little time.
 
-use crate::SheetError;
+mod mesh;
+mod solve;
+
+use planar_shapes::PlanarShape;
+use serde::{Deserialize, Serialize};
+
+pub(crate) use mesh::{LinkPlace, Mesh};
+pub(crate) use solve::{SolveError, Solver};
 
 /// Nodes in a uniform grid, which all sheets share. Each stands for the square of one cell around it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grid {
     /// Where the first node is (metres).
     pub origin: [f64; 2],
@@ -67,97 +81,60 @@ impl Grid {
 /// Measured exactly, a uniform flow along a strip is exact too, at any angle and for any width. A gap in a sheet has to be
 /// wider than 1.42 cells, or it may be bridged.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Sheet {
+pub(crate) struct Sheet {
     pub to_next_x: Vec<f64>,
     pub to_next_y: Vec<f64>,
 }
 
 /// Where a post touches a sheet.
-#[derive(Clone, Copy)]
-pub enum Footprint<'a> {
+#[derive(Clone, Debug)]
+pub(crate) enum Footprint {
     /// A round one, which may be smaller than a cell: what flows into it spreads out from its rim.
     Disc { center: [f64; 2], radius_m: f64 },
-    /// Any shape within a rectangle, by whether a point is in it.
-    Area { min: [f64; 2], max: [f64; 2], contains: &'a dyn Fn([f64; 2]) -> bool },
+    Area(PlanarShape),
 }
 
-#[derive(Clone, Copy)]
-pub struct Contact<'a> {
+#[derive(Clone, Debug)]
+pub(crate) struct Contact {
     pub sheet: usize,
-    pub footprint: Footprint<'a>,
+    pub footprint: Footprint,
 }
 
-/// Something with one potential. Two that touch the same node are the same.
-#[derive(Clone, Default)]
-pub struct Post<'a> {
-    pub contacts: Vec<Contact<'a>>,
+/// Something with one potential, which touches sheets in places. Two that touch the same node are the same.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Post {
+    pub contacts: Vec<Contact>,
 }
 
 /// From one post to another.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PostLink {
+pub(crate) struct PostLink {
     pub posts: [usize; 2],
     pub conductance: f64,
 }
 
 /// From each node of a sheet to the one above it on another, such as heat through a dielectric.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Between {
+pub(crate) struct Between {
     pub sheets: [usize; 2],
     pub conductance: Vec<f64>,
 }
 
-/// From each node of a sheet to the surroundings, whose potential is 0.
+/// How much of one of the two faces of the whole stack each node of a sheet has (m²). Through it, heat gets to the air,
+/// whose potential is 0.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Leak {
+pub(crate) struct Exposed {
     pub sheet: usize,
-    pub conductance: Vec<f64>,
+    pub face: usize,
+    pub area_m2: Vec<f64>,
 }
 
-#[derive(Clone)]
-pub struct Scene<'a> {
+#[derive(Clone, Debug)]
+pub(crate) struct Network {
     pub grid: Grid,
     pub sheets: Vec<Sheet>,
-    pub posts: Vec<Post<'a>>,
+    pub posts: Vec<Post>,
     pub links: Vec<PostLink>,
     pub between: Vec<Between>,
-    pub leaks: Vec<Leak>,
-}
-
-impl Scene<'_> {
-    pub fn validate(&self) -> Result<(), SheetError> {
-        let fail = |reason: String| Err(SheetError::InvalidScene(reason));
-        let Grid { origin, cell_m, nx, ny } = self.grid;
-        if !(cell_m.is_finite() && cell_m > 0.0 && origin.iter().all(|x| x.is_finite()) && nx > 0 && ny > 0) {
-            return fail(format!("a grid can't have {nx} x {ny} nodes with {cell_m} m between them"));
-        }
-        let nodes = self.grid.nodes();
-        if nodes.checked_mul(self.sheets.len()).is_none_or(|all| all >= u32::MAX as usize) {
-            return fail(format!("{} sheets with {nodes} nodes are too many", self.sheets.len()));
-        }
-        let each_node = (self.sheets.iter().flat_map(|sheet| [&sheet.to_next_x, &sheet.to_next_y]))
-            .chain(self.between.iter().map(|between| &between.conductance))
-            .chain(self.leaks.iter().map(|leak| &leak.conductance));
-        for conductances in each_node {
-            if conductances.len() != nodes {
-                return fail(format!("there are {} conductances for {nodes} nodes", conductances.len()));
-            }
-            if let Some(bad) = conductances.iter().find(|g| !(g.is_finite() && **g >= 0.0)) {
-                return fail(format!("a conductance can't be {bad}"));
-            }
-        }
-        if let Some(bad) = self.links.iter().find(|link| !(link.conductance.is_finite() && link.conductance > 0.0)) {
-            return fail(format!("the conductance between two posts can't be {}", bad.conductance));
-        }
-        let sheets = (self.posts.iter().flat_map(|post| post.contacts.iter().map(|contact| contact.sheet)))
-            .chain(self.between.iter().flat_map(|between| between.sheets))
-            .chain(self.leaks.iter().map(|leak| leak.sheet));
-        if let Some(sheet) = sheets.into_iter().find(|&sheet| sheet >= self.sheets.len()) {
-            return fail(format!("there is no sheet {sheet}"));
-        }
-        if let Some(post) = self.links.iter().flat_map(|link| link.posts).find(|&post| post >= self.posts.len()) {
-            return fail(format!("there is no post {post}"));
-        }
-        Ok(())
-    }
+    pub exposed: Vec<Exposed>,
 }

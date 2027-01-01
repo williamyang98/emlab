@@ -1,0 +1,40 @@
+use serde::{Deserialize, Serialize};
+
+const REFERENCE_C: f64 = 20.0;
+
+/// How well something conducts current and heat.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Material25d {
+    pub name: String,
+    /// At 20 °C (S/m). 0 for an insulator.
+    pub conductivity_s_m: f64,
+    /// How much more it resists for each degree above 20 °C, as a part of its resistance there (1/K).
+    pub resistance_per_k: f64,
+    /// For heat (W/mK): through the layers, and along them.
+    pub heat_w_mk: [f64; 2],
+}
+
+impl Material25d {
+    pub fn copper() -> Self {
+        Self { name: "Copper".into(), conductivity_s_m: 5.8e7, resistance_per_k: 0.00393, heat_w_mk: [385.0; 2] }
+    }
+
+    pub fn insulator(name: impl Into<String>, through_w_mk: f64, along_w_mk: f64) -> Self {
+        Self { name: name.into(), conductivity_s_m: 0.0, resistance_per_k: 0.0, heat_w_mk: [through_w_mk, along_w_mk] }
+    }
+
+    /// Conducts heat better along the board, where the glass fibres help.
+    pub fn fr4() -> Self {
+        Self::insulator("FR4", 0.3, 0.8)
+    }
+
+    /// Standing still, as in a gap that is too thin for it to move.
+    pub fn air() -> Self {
+        Self::insulator("Air", 0.026, 0.026)
+    }
+
+    /// How many times its resistance at 20 °C it has at this temperature.
+    pub fn resistance_at(&self, celsius: f64) -> f64 {
+        1.0 + self.resistance_per_k * (celsius - REFERENCE_C)
+    }
+}

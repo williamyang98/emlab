@@ -1,8 +1,8 @@
 # Power on a Board
 
 How `engine/board_power` finds what happens when current flows through an imported board: the voltage drop, how the current
-spreads over planes and vias, the power that is lost, and how hot that makes the board. It uses `engine/sheet_25d`, which
-solves the steady flow in thin sheets and knows no boards.
+spreads over planes and vias, the power that is lost, and how hot that makes the board. It uses `engine/electrothermal_25d`,
+which solves current and heat in stacked sheets of copper and knows no boards.
 
 ## In short
 
@@ -10,7 +10,7 @@ Put a current or a voltage on pins, such as 3 A into `J1.1` and 0 V at `J2.1`. E
 
 ```rust
 let config = PowerConfig::inject(3.0, Place::pin("J1.1"), Place::pin("J2.1"));
-let results = power::analyze(&board, &config)?;
+let results = analyze(&board, &config)?;
 ```
 
 | Result | What it says |
@@ -23,6 +23,41 @@ let results = power::analyze(&board, &config)?;
 | `headroom` | How many times larger the currents could be before the first limit |
 
 The supply of the [Olimex board](#how-close-it-is) takes about 2 s.
+
+## Step by step, or without a board
+
+`analyze` only combines public steps, and each of them can be changed or looked at:
+
+```rust
+let board_scene = BoardScene::new(&board, &config)?;       // board, pins and nets become shapes, terminals and barrels
+let mesh = config.mesher().mesh(&board_scene.scene)?;      // the two networks, for current and for heat
+let mut solver = SceneSolver25d::new(mesh);
+let solution = solver.solve(&board_scene.point)?;          // voltages, currents and temperatures
+let results = PowerResults::new(&board, &config, &board_scene, solution); // limits of vias, problems, headroom
+```
+
+What isn't a board starts at the scene, such as a busbar, a shunt or a heat spreader. A `ContinuousScene25d` has layers from
+the top, shapes of copper on them, barrels that join them, and the places where current or heat can go in. All of it is in metres and
+has no cells:
+
+```rust
+let mut scene = ContinuousScene25d::new();
+let copper = scene.add_material(Material25d::copper());
+let bar = scene.add_sheet("bar", copper, MaterialId::AIR, 1e-3);
+let net = scene.add_net("supply");
+scene.add_shape(bar, net, PlanarShape::rect([0.0, 0.0], [100e-3, 10e-3]));
+let end = |x: f64| Contact { net, pads: vec![(bar, PlanarShape::rect([x, 0.0], [x + 5e-3, 10e-3]))] };
+let (from, to) = (scene.add_terminal("in", end(0.0)), scene.add_terminal("out", end(95e-3)));
+```
+
+- **The currents, voltages and the cooling are not in the scene**, but in an `OperatingPoint`. One `SceneSolver25d` solves many of
+  them, and keeps what it can of the work.
+- **Shapes have a net.** Copper of two nets never conducts to each other, however close it is. Without a net, a shape or a barrel conducts only
+  heat.
+- **Without a dielectric, only copper is cooled.** With `MaterialId::AIR` between all shapes, the faces are those of the copper. Otherwise
+  they are the whole `outline`.
+
+The documentation of the crate has a whole example.
 
 ## On the page
 
@@ -46,7 +81,7 @@ current, as its copper is one node. The scale of the current density is logarith
 
 ## The mesh
 
-The copper is solved as a network of resistors, and the result has it: `LayerMap::resistors` for the layers and
+The copper is solved as a network of resistors, and the result has it: `SheetMap::resistors` for the layers and
 `ViaResult::stretches` for the vias. The map Mesh shows how much of each cell is copper. From about 10 pixels for each cell, it
 also shows the resistors in the colour of their current. The large dots are nodes that are joined into one by a pad or a via.
 
@@ -59,7 +94,7 @@ set `cell_m` to half and compare. In a script it is `PowerResults::narrow_share`
 
 ```rust
 let [nodes, resistors] = results.network_size();
-let resistor = results.layers[0].resistor(node, false); // to the next node in x
+let resistor = results.layers[0].sheet.resistor(node, false); // to the next node in x
 println!("{nodes} nodes, {resistors} resistors, {:.0} % in narrow copper", 100.0 * results.narrow_share(3.0));
 ```
 
@@ -73,8 +108,9 @@ conductance from a cell to the next is that of a whole cell, times how much of t
 is measured exactly, from the shapes of the board. The resistance of a trace is then exact at any angle, even if it is narrower
 than a cell. Counting each cell as copper or not was up to 14 % off on the Olimex board.
 
-**A gap has to be wider than 1.42 cells**, which is the diagonal of one. A narrower gap within a net may be bridged. Two nets never
-touch, as each has cells of its own.
+**A gap has to be wider than 1.42 cells**, which is the diagonal of one. A narrower gap within a net may be bridged.
+`Mesher25d::bridged_gaps` finds where, with the longest first. Next to where copper meets at a sharp angle there is always one that
+is a cell or two long, and only longer ones matter. Two nets never touch, as each has cells of its own.
 
 **A via touches a layer along its rim.** The current spreads out from there evenly, so the first cells around it follow the formula
 for a ring instead of a straight line. Without that, the result would depend on the size of the cells. Between two layers, the via is
@@ -124,6 +160,7 @@ changes by more than 0.05 K. If each round changes more than the one before, the
 | Formula of a round contact, from a tenth of a cell to 4 cells in radius | 1.5 % |
 | Trace, via and trace, added up by hand | 1.4 % |
 | Formula of a cooling fin, for the heat along a board | 1.6 % |
+| Formula of a bare busbar that heats itself in still air | 0.1 % |
 | Olimex board, 3.3 V supply and ground: cells of 0.1 and 0.05 mm | 0.1 % |
 
 In all of them, the power that goes in, the power lost in the copper and the heat that leaves to the air are the same to 0.1 %.

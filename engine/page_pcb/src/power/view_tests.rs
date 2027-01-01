@@ -197,13 +197,13 @@ fn gpu_power_shows_the_resistors_and_what_is_known_of_one() {
     let middle = h.get_by_label("Board in 2D").rect().center();
     for is_node in [false, true] {
         let solved = h.state().power.solved.as_ref().unwrap();
-        let cell_px = solved.results.layers[0].cell_m * h.state().canvas.view_scale;
+        let cell_px = solved.results.layers[0].sheet.grid.cell_m * h.state().canvas.view_scale;
         assert!(cell_px > 20.0, "{cell_px} pixels");
         // The nearest node to the middle, and half a cell to its right
-        let grid = &solved.results.layers[0];
-        let [i, j] = [0, 1].map(|k| ((h.state().canvas.view_center[k] - grid.origin_m[k]) / grid.cell_m).round());
+        let grid = &solved.results.layers[0].sheet.grid;
+        let [i, j] = [0, 1].map(|k| ((h.state().canvas.view_center[k] - grid.origin[k]) / grid.cell_m).round());
         let p = [i + if is_node { 0.0 } else { 0.5 }, j];
-        let p = [0, 1].map(|k| grid.origin_m[k] + p[k] * grid.cell_m);
+        let p = [0, 1].map(|k| grid.origin[k] + p[k] * grid.cell_m);
         let center = h.state().canvas.view_center;
         let off = [0, 1].map(|k| ((p[k] - center[k]) * h.state().canvas.view_scale) as f32);
         let at = middle + egui::vec2(off[0], -off[1]);

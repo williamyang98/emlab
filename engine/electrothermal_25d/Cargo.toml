@@ -1,11 +1,12 @@
 [package]
-name = "sheet_25d"
+name = "electrothermal_25d"
 version = "0.1.0"
 edition = "2024"
-description = "Steady flow of current or heat in stacked thin sheets that are joined in places, solved directly"
+description = "Direct current and heat in stacked thin layers of copper that vias join, each of which changes the other"
 
 [dependencies]
 faer = { workspace = true }
+planar_shapes = { path = "../planar_shapes" }
 scope = { path = "../scope" }
 serde = { workspace = true }
 sparse_cholesky = { path = "../sparse_cholesky" }

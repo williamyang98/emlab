@@ -45,7 +45,7 @@ impl MeshPart {
     fn nodes(self, results: &PowerResults) -> [usize; 2] {
         match self {
             Self::Cell { node, .. } => [node; 2],
-            Self::Resistor { layer, node, is_y } => [node, node + if is_y { results.layers[layer].nx } else { 1 }],
+            Self::Resistor { layer, node, is_y } => [node, node + if is_y { results.layers[layer].sheet.grid.nx } else { 1 }],
         }
     }
 }
@@ -91,7 +91,7 @@ fn zigzag(a: Pos2, b: Pos2) -> Vec<Pos2> {
 
 /// `(0.10, 2.35) mm`
 fn place(layer: &LayerMap, node: usize) -> String {
-    let [x, y] = layer.position_m(node).map(|x| 1e3 * x);
+    let [x, y] = layer.sheet.grid.position(node).map(|x| 1e3 * x);
     format!("({x:.2}, {y:.2}) mm")
 }
 
@@ -111,7 +111,7 @@ impl PcbImportPage {
     pub(super) fn draw_mesh(&self, painter: &Painter, colors: &BoardColors, view: &BoardView, scale: &Scale) -> ShownMesh {
         let Some(solved) = &self.power.solved else { return ShownMesh::default() };
         let layers = &solved.results.layers;
-        let Some(cell_px) = layers.first().map(|layer| layer.cell_m * view.pixels_per_m) else { return ShownMesh::default() };
+        let Some(cell_px) = layers.first().map(|layer| layer.sheet.grid.cell_m * view.pixels_per_m) else { return ShownMesh::default() };
         if cell_px < SHOWN_FROM_PX {
             return ShownMesh::default();
         }
@@ -131,7 +131,7 @@ impl PcbImportPage {
             let z = spans[row].1;
             for (index, layer) in layers.iter().enumerate().filter(|(_, layer)| layer.row == row) {
                 let at = |node: usize| {
-                    let [x, y] = layer.position_m(node);
+                    let [x, y] = layer.sheet.grid.position(node);
                     view.project([x, y, z])
                 };
                 for node in nodes_near(layer, |p, reach_m| {
@@ -139,7 +139,7 @@ impl PcbImportPage {
                     // In 3D the closest ones are larger than those in the middle
                     near.is_some_and(|at| area.expand((3.0 * reach_m * view.pixels_per_m) as f32).contains(at))
                 }) {
-                    if layer.voltage_v[node].is_nan() {
+                    if layer.sheet.voltage_v[node].is_nan() {
                         continue;
                     }
                     let Some(from) = at(node) else { continue };
@@ -150,10 +150,10 @@ impl PcbImportPage {
                         shown.parts.push((MeshPart::Cell { layer: index, node }, [from; 2]));
                     }
                     for is_y in [false, true] {
-                        if !layer.resistors[usize::from(is_y)].resistance_ohm[node].is_finite() || !is_free((node, Some(is_y))) {
+                        if !layer.sheet.resistors[usize::from(is_y)].resistance_ohm[node].is_finite() || !is_free((node, Some(is_y))) {
                             continue;
                         }
-                        if let Some(to) = at(node + if is_y { layer.nx } else { 1 }) {
+                        if let Some(to) = at(node + if is_y { layer.sheet.grid.nx } else { 1 }) {
                             shown.parts.push((MeshPart::Resistor { layer: index, node, is_y }, [from, to]));
                         }
                     }
@@ -164,7 +164,7 @@ impl PcbImportPage {
         let widest = (0.3 * shown.cell_px).min(6.0);
         for &(part, [a, b]) in &shown.parts {
             let MeshPart::Resistor { layer, node, is_y } = part else { continue };
-            let resistors = &layers[layer].resistors[usize::from(is_y)];
+            let resistors = &layers[layer].sheet.resistors[usize::from(is_y)];
             let color = scale_color(scale.position(resistors.current_a[node].abs()));
             if cell_px >= ZIGZAG_FROM_PX {
                 painter.add(Shape::line(zigzag(a, b), Stroke::new(2.0, color)));
@@ -175,7 +175,7 @@ impl PcbImportPage {
         }
         for &(part, [at, _]) in &shown.parts {
             let MeshPart::Cell { layer, node } = part else { continue };
-            match layers[layer].joined_by(node) {
+            match layers[layer].sheet.joined_by(node) {
                 Some(_) => painter.circle_filled(at, 0.28 * shown.cell_px.min(40.0), colors.measure),
                 None => painter.circle_filled(at, 0.1 * shown.cell_px.min(30.0), colors.text),
             };
@@ -201,9 +201,9 @@ impl PcbImportPage {
         let on = self.layer_name(solved, part);
         let layer = solved.results.layers.get(part.layer())?;
         Some(match part {
-            MeshPart::Cell { node, .. } => format!("{} on {on}", milli(layer.voltage_v[node].into(), "V")),
+            MeshPart::Cell { node, .. } => format!("{} on {on}", milli(layer.sheet.voltage_v[node].into(), "V")),
             MeshPart::Resistor { node, is_y, .. } => {
-                let Resistor { resistance_ohm, current_a, .. } = layer.resistor(node, is_y)?;
+                let Resistor { resistance_ohm, current_a, .. } = layer.sheet.resistor(node, is_y)?;
                 format!("{} · {} on {on}", milli(resistance_ohm, "Ω"), milli(current_a.abs(), "A"))
             }
         })
@@ -217,7 +217,7 @@ impl PcbImportPage {
         ui::panel(ui, "Mesh", |ui| {
             let [nodes, resistors] = solved.network_size;
             ui::info_grid(ui, "pcb_power:mesh", [
-                ("Cells", format!("{:.0} µm wide", 1e6 * first.cell_m)),
+                ("Cells", format!("{:.0} µm wide", 1e6 * first.sheet.grid.cell_m)),
                 ("Nodes", nodes.to_string()),
                 ("Resistors", format!("{resistors}, and one for each part of a via")),
                 ("In narrow copper", format!("{:.0} % of the power", 100.0 * solved.narrow_share)),
@@ -242,13 +242,13 @@ impl PcbImportPage {
         let results = &solved.results;
         let layer = &results.layers[part.layer()];
         let [from, to] = part.nodes(results);
-        let [a, b] = [from, to].map(|node| layer.position_m(node));
+        let [a, b] = [from, to].map(|node| layer.sheet.grid.position(node));
         let middle = [0, 1].map(|k| 0.5 * (a[k] + b[k]));
         let celsius = temperature_at(results, layer.row, middle).map(|celsius| ("Temperature", format!("{celsius:.1} °C")));
         let mut rows = Vec::new();
         match part {
             MeshPart::Resistor { node, is_y, .. } => {
-                let Some(resistor) = layer.resistor(node, is_y) else { return rows };
+                let Some(resistor) = layer.sheet.resistor(node, is_y) else { return rows };
                 rows.push(("From", place(layer, from)));
                 rows.push(("To", place(layer, to)));
                 rows.push(("Resistance", milli(resistor.resistance_ohm, "Ω")));
@@ -258,29 +258,29 @@ impl PcbImportPage {
                 rows.push(("Power lost", milli(resistor.power_w(), "W")));
                 rows.extend(celsius);
                 rows.push(("Copper", format!("{:.0} % of the side", 100.0 * resistor.covered)));
-                let cells = resistor.width_m / layer.cell_m;
+                let cells = resistor.width_m / layer.sheet.grid.cell_m;
                 rows.push(("Copper across", format!("{:.2} mm, {cells:.1} cells", 1e3 * resistor.width_m)));
             }
             MeshPart::Cell { node, .. } => {
                 rows.push(("At", place(layer, node)));
-                rows.push(("Voltage", milli(layer.voltage_v[node].into(), "V")));
+                rows.push(("Voltage", milli(layer.sheet.voltage_v[node].into(), "V")));
                 rows.extend(celsius);
-                if let Some(joined) = layer.joined_by(node) {
+                if let Some(joined) = layer.sheet.joined_by(node) {
                     let of = match joined {
-                        JoinedBy::Terminal(index) => format!("the pad of {}", results.terminals[index].label),
-                        JoinedBy::Part(_) => "the pad of a part".to_owned(),
-                        JoinedBy::Via(_) => "a via".to_owned(),
+                        JoinedBy::Terminal(id) => format!("the pad of {}", results.terminals[id.index()].label),
+                        JoinedBy::Resistor(_) => "the pad of a part".to_owned(),
+                        JoinedBy::Barrel(_) => "a via".to_owned(),
                     };
                     rows.push(("One node with", of));
                 }
                 let sides = [
                     ("Right", Some(node), false, 1.0),
-                    ("Left", (!node.is_multiple_of(layer.nx)).then(|| node - 1), false, -1.0),
+                    ("Left", (!node.is_multiple_of(layer.sheet.grid.nx)).then(|| node - 1), false, -1.0),
                     ("Up", Some(node), true, 1.0),
-                    ("Down", node.checked_sub(layer.nx), true, -1.0),
+                    ("Down", node.checked_sub(layer.sheet.grid.nx), true, -1.0),
                 ];
                 for (side, of, is_y, sign) in sides {
-                    let Some(resistor) = of.and_then(|of| layer.resistor(of, is_y)) else { continue };
+                    let Some(resistor) = of.and_then(|of| layer.sheet.resistor(of, is_y)) else { continue };
                     let out = sign * resistor.current_a;
                     rows.push((side, format!("{} {}", milli(out.abs(), "A"), if out >= 0.0 { "out" } else { "in" })));
                 }
@@ -297,12 +297,12 @@ pub(super) fn narrow_share(results: &PowerResults) -> f64 {
 /// The nodes in all blocks that `is_near` lets through. It gets the middle of the block, and how far it reaches from there
 /// (metres).
 fn nodes_near(layer: &LayerMap, is_near: impl Fn([f64; 2], f64) -> bool) -> impl Iterator<Item = usize> {
-    let (nx, ny) = (layer.nx, layer.nodes() / layer.nx);
-    let half = 0.5 * BLOCK as f64 * layer.cell_m;
+    let (nx, ny) = (layer.sheet.grid.nx, layer.sheet.nodes() / layer.sheet.grid.nx);
+    let half = 0.5 * BLOCK as f64 * layer.sheet.grid.cell_m;
     let blocks = (0..ny.div_ceil(BLOCK)).flat_map(move |j| (0..nx.div_ceil(BLOCK)).map(move |i| [i * BLOCK, j * BLOCK]));
     let near: Vec<[usize; 2]> = blocks
         .filter(|&[i, j]| {
-            let low = layer.position_m(j * nx + i);
+            let low = layer.sheet.grid.position(j * nx + i);
             is_near(low.map(|x| x + half), half * std::f64::consts::SQRT_2)
         })
         .collect();

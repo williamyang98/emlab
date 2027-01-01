@@ -26,7 +26,8 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, which can run in the background as a job of `job_pool` |
 | `engine/sparse_cholesky` | Sparse Cholesky factorisation on one thread, which solvers keep to solve with many times |
-| `engine/sheet_25d` | The solver for steady current or heat in stacked thin sheets that are joined in places, on the CPU |
+| `engine/electrothermal_25d` | The 2.5D solver for direct current and heat in stacked thin layers of copper that vias join, on the CPU. Its scene is declared in metres and knows no boards |
+| `engine/planar_shapes` | Flat shapes, such as traces, pads and polygons with holes, and where a line crosses them |
 | `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |
 | `engine/line_design` | Shared design of a trace or pair: config, presets, sizes to search over, and the settings of its 2D and 3D solver |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
@@ -37,7 +38,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser, calculator panels, and result types |
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver |
 | `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, and finds the impedance along a trace |
-| `engine/board_power` | What a current does to a board: voltage drop, load of the vias, temperature, and the network of resistors that it was solved as |
+| `engine/board_power` | What a current does to a board: voltage drop, load of the vias and temperature. It makes the scene for `electrothermal_25d` from a board |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/design_preview` | The 3D drawing of a design that is being edited, for the pages of vias and lines: its model, and the widget with `ui` |
 | `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |

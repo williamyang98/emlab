@@ -1,5 +1,6 @@
 //! What is put on the board, how it is cooled, and what it may reach.
 
+use electrothermal_25d::{Drive, Mesher25d};
 use serde::{Deserialize, Serialize};
 
 use crate::PowerError;
@@ -29,16 +30,6 @@ impl Place {
             }
         }
     }
-}
-
-/// What is known about a terminal. The other quantity is a result.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Drive {
-    /// Held at this voltage (V), such as the output of a regulator, or 0 V where the current returns.
-    Voltage(f64),
-    /// This much flows into the board (A). What a load takes out is negative.
-    Current(f64),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,6 +143,11 @@ impl PowerConfig {
     /// `amps` that go into the board at one place and out at another, which is at 0 V.
     pub fn inject(amps: f64, from: Place, to: Place) -> Self {
         Self { terminals: vec![Terminal::current(from, amps), Terminal::voltage(to, 0.0)], ..Self::default() }
+    }
+
+    /// Makes the cells that this asks for.
+    pub fn mesher(&self) -> Mesher25d {
+        Mesher25d { current_cell_m: self.cell_m, heat_cell_m: self.heat.as_ref().map(|heat| heat.cell_m) }
     }
 
     pub fn validate(&self) -> Result<(), PowerError> {

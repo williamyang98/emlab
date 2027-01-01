@@ -682,12 +682,12 @@ dependencies = [
 name = "board_power"
 version = "0.1.0"
 dependencies = [
+ "electrothermal_25d",
  "job_pool",
  "pcb_import",
  "pcb_stackup",
  "scope",
  "serde",
- "sheet_25d",
  "thiserror 2.0.21",
 ]
 
@@ -1459,6 +1459,18 @@ dependencies = [
  "gpu_common",
  "pcb_stackup",
  "visualiser_ui",
+]
+
+[[package]]
+name = "electrothermal_25d"
+version = "0.1.0"
+dependencies = [
+ "faer",
+ "planar_shapes",
+ "scope",
+ "serde",
+ "sparse_cholesky",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3825,6 +3837,7 @@ dependencies = [
  "job_pool",
  "kicad-pcb",
  "pcb_stackup",
+ "planar_shapes",
  "rf_math",
  "serde",
  "serde_json",
@@ -4032,6 +4045,13 @@ dependencies = [
  "rf_math",
  "rustfft",
  "scope",
+ "serde",
+]
+
+[[package]]
+name = "planar_shapes"
+version = "0.1.0"
+dependencies = [
  "serde",
 ]
 
@@ -4825,17 +4845,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "sheet_25d"
-version = "0.1.0"
-dependencies = [
- "faer",
- "scope",
- "serde",
- "sparse_cholesky",
- "thiserror 2.0.21",
 ]
 
 [[package]]

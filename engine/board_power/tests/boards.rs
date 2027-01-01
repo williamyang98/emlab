@@ -3,6 +3,7 @@
 use board_power::{
     HeatConfig, HeatSource, JoinedBy, Limits, Place, PowerConfig, PowerError, PowerResults, Problem, SeriesPart, Terminal, analyze,
 };
+use electrothermal_25d::TerminalId;
 use pcb_import::{CopperFeature, CopperLayer, DrillHole, FeatureRole, PcbBoard};
 use pcb_stackup::PcbStackup;
 
@@ -257,7 +258,7 @@ fn the_network_adds_up() {
     let [nodes, resistors] = results.network_size();
     assert!(nodes > 3000 && resistors > nodes, "{nodes} nodes, {resistors} resistors");
 
-    let layer = results.layers.iter().find(|layer| layer.row == 0).unwrap();
+    let layer = &results.layers.iter().find(|layer| layer.row == 0).unwrap().sheet;
     let mut excess = vec![0.0; layer.nodes()];
     let mut power = 0.0;
     for (node, is_y) in (0..layer.nodes()).flat_map(|node| [(node, false), (node, true)]) {
@@ -273,10 +274,10 @@ fn the_network_adds_up() {
     let (mut into, mut out_of) = (0.0, 0.0);
     for (node, &excess) in excess.iter().enumerate() {
         match layer.joined_by(node) {
-            Some(JoinedBy::Terminal(0)) => into -= excess,
-            Some(JoinedBy::Terminal(1)) => out_of += excess,
+            Some(JoinedBy::Terminal(TerminalId(0))) => into -= excess,
+            Some(JoinedBy::Terminal(TerminalId(1))) => out_of += excess,
             Some(other) => panic!("{other:?}"),
-            None => assert!(excess.abs() < 1e-5, "{excess} A is left at {:?}", layer.position_m(node)),
+            None => assert!(excess.abs() < 1e-5, "{excess} A is left at {:?}", layer.grid.position(node)),
         }
     }
     is_near(into, 2.0, 1e-4, "out of the first pad");
@@ -284,7 +285,7 @@ fn the_network_adds_up() {
 
     // In the middle of the strip, which is ten cells wide
     let node = (0..layer.nodes()).min_by_key(|&node| {
-        let [x, y] = layer.position_m(node);
+        let [x, y] = layer.grid.position(node);
         (1e9 * (x - 20.0 * MM).hypot(y - 10.0 * MM)) as u64
     });
     let resistor = layer.resistor(node.unwrap(), false).unwrap();

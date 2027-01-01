@@ -6,17 +6,24 @@ use faer::{
 };
 use sparse_cholesky::Cholesky;
 
-use crate::{Mesh, SheetError, mesh::Sets};
+use super::mesh::{Mesh, Sets};
 
 const NONE: u32 = u32::MAX;
 /// What flows into a piece that nothing holds may differ from what flows out by this part of it.
 const BALANCE: f64 = 1e-9;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SolveError {
+    /// What flows into a piece has nowhere to go. It has the unknown of one of its sources.
+    Unbalanced { unknown: u32, excess: f64 },
+    Factorisation(String),
+}
+
 /// A mesh with some of its unknowns held at a potential, factorised, so that other potentials and sources are fast.
 ///
 /// Pieces that nothing drives are left out: their potential is NaN. One that has sources but isn't held anywhere has
 /// 0 at one of its unknowns.
-pub struct Solver {
+pub(crate) struct Solver {
     held: Vec<u32>,
     /// The unknown of the matrix for each of the mesh. [`NONE`] if it is held or left out.
     free: Vec<u32>,
@@ -25,6 +32,7 @@ pub struct Solver {
     piece: Vec<u32>,
     /// By the first unknown of a piece.
     state: Vec<Piece>,
+    leaks: Vec<f64>,
     cholesky: Option<Cholesky>,
 }
 
@@ -37,9 +45,9 @@ enum Piece {
 }
 
 impl Solver {
-    /// `conductances` has one for each of [`Mesh::links`], `held` the unknowns with a given potential, and `driven` those
-    /// that may have a source.
-    pub fn new(mesh: &Mesh, conductances: &[f64], held: &[u32], driven: &[u32]) -> Result<Self, SheetError> {
+    /// `conductances` has one for each of [`Mesh::links`], and `leaks` one from each unknown to the surroundings, at 0.
+    /// `held` has the unknowns with a given potential, and `driven` those that may have a source.
+    pub fn new(mesh: &Mesh, conductances: &[f64], leaks: Vec<f64>, held: &[u32], driven: &[u32]) -> Result<Self, SolveError> {
         scope::scope!("Solver::new");
         let count = mesh.unknowns();
         let mut sets = Sets::new(count);
@@ -49,7 +57,7 @@ impl Solver {
         for &unknown in driven {
             state[piece[unknown as usize] as usize] = Piece::Floating(unknown);
         }
-        let leaking = (0..count).filter(|&unknown| mesh.leaks[unknown] > 0.0);
+        let leaking = (0..count).filter(|&unknown| leaks[unknown] > 0.0);
         for unknown in held.iter().map(|&unknown| unknown as usize).chain(leaking) {
             state[piece[unknown] as usize] = Piece::Held;
         }
@@ -70,31 +78,26 @@ impl Solver {
                 frees += 1;
             }
         }
-        let mut solver = Self { held: held.to_vec(), free, frees: frees as usize, piece, state, cholesky: None };
+        let mut solver = Self { held: held.to_vec(), free, frees: frees as usize, piece, state, leaks, cholesky: None };
         if solver.frees > 0 {
             let matrix = solver.matrix(mesh, conductances)?;
-            solver.cholesky = Some(Cholesky::new(&matrix, None).map_err(SheetError::Factorisation)?);
+            solver.cholesky = Some(Cholesky::new(&matrix, None).map_err(SolveError::Factorisation)?);
         }
         Ok(solver)
     }
 
     /// For other conductances of the same mesh, which takes less time than the first.
-    pub fn update(&mut self, mesh: &Mesh, conductances: &[f64]) -> Result<(), SheetError> {
+    pub fn update(&mut self, mesh: &Mesh, conductances: &[f64]) -> Result<(), SolveError> {
         scope::scope!("Solver::update");
         if let Some(cholesky) = &self.cholesky {
             let matrix = self.matrix(mesh, conductances)?;
-            self.cholesky = Some(cholesky.of_same_pattern(&matrix).map_err(SheetError::Factorisation)?);
+            self.cholesky = Some(cholesky.of_same_pattern(&matrix).map_err(SolveError::Factorisation)?);
         }
         Ok(())
     }
 
-    /// How many unknowns the matrix has.
-    pub fn unknowns(&self) -> usize {
-        self.frees
-    }
-
     /// The lower triangle.
-    fn matrix(&self, mesh: &Mesh, conductances: &[f64]) -> Result<SparseColMat<usize, f64>, SheetError> {
+    fn matrix(&self, mesh: &Mesh, conductances: &[f64]) -> Result<SparseColMat<usize, f64>, SolveError> {
         let mut diagonal = vec![0.0; self.frees];
         let mut entries = Vec::with_capacity(self.frees + mesh.links.len());
         for (link, &conductance) in mesh.links.iter().zip(conductances) {
@@ -106,12 +109,12 @@ impl Solver {
                 entries.push(Triplet::new(a.max(b) as usize, a.min(b) as usize, -conductance));
             }
         }
-        for (&free, leak) in self.free.iter().zip(&mesh.leaks).filter(|(free, _)| **free != NONE) {
+        for (&free, leak) in self.free.iter().zip(&self.leaks).filter(|(free, _)| **free != NONE) {
             diagonal[free as usize] += leak;
         }
         entries.extend(diagonal.into_iter().enumerate().map(|(k, value)| Triplet::new(k, k, value)));
         SparseColMat::try_new_from_triplets(self.frees, self.frees, &entries)
-            .map_err(|error| SheetError::Factorisation(format!("{error:?}")))
+            .map_err(|error| SolveError::Factorisation(format!("{error:?}")))
     }
 
     /// The potential of each unknown. `held` has those of the held unknowns in their order, and `sources` what flows into
@@ -122,7 +125,7 @@ impl Solver {
         conductances: &[f64],
         held: &[f64],
         sources: &[f64],
-    ) -> Result<Vec<f64>, SheetError> {
+    ) -> Result<Vec<f64>, SolveError> {
         scope::scope!("Solver::solve");
         // Into each piece, and how much that is without the signs
         let mut flows = vec![[0.0f64; 2]; self.piece.len()];
@@ -134,7 +137,7 @@ impl Solver {
             if let Piece::Floating(unknown) = *state
                 && excess.abs() > BALANCE * total
             {
-                return Err(SheetError::Unbalanced { unknown, excess });
+                return Err(SolveError::Unbalanced { unknown, excess });
             }
         }
 

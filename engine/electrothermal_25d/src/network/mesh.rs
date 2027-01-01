@@ -1,6 +1,6 @@
-//! The scene as unknowns with conductances between them.
+//! A network as unknowns with conductances between them.
 
-use crate::{Contact, Footprint, Grid, Scene, SheetError};
+use super::{Contact, Footprint, Grid, Network};
 
 const NONE: u32 = u32::MAX;
 /// A footprint is never closer to the next node than this part of a cell, or their conductance would have no limit.
@@ -31,33 +31,33 @@ impl Sets {
 
 /// What a link of the mesh comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkPlace {
+pub(crate) enum LinkPlace {
     /// From a node to the next in x, or in y.
     Sheet { sheet: u16, node: u32, is_y: bool },
-    /// Of [`Scene::between`], at a node.
+    /// Of [`Network::between`], at a node.
     Between { index: u16, node: u32 },
-    /// Of [`Scene::links`].
+    /// Of [`Network::links`].
     Posts(u32),
 }
 
 /// A conductance between two unknowns.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeshLink {
+pub(crate) struct MeshLink {
     pub unknowns: [u32; 2],
     pub conductance: f64,
-    /// How many times larger that is than in the scene, as a post reaches into the link.
+    /// How many times larger that is than in the network, as a post reaches into the link.
     pub reach: f32,
     pub place: LinkPlace,
 }
 
-/// The scene as unknowns with conductances between them. Each node of a sheet has an unknown, but all that a post
+/// A network as unknowns with conductances between them. Each node of a sheet has an unknown, but all that a post
 /// touches share that of the post.
 #[derive(Clone, Debug)]
-pub struct Mesh {
+pub(crate) struct Mesh {
     pub grid: Grid,
     pub links: Vec<MeshLink>,
-    /// The conductance from each unknown to the surroundings.
-    pub leaks: Vec<f64>,
+    /// How much of each face of the stack every unknown has (m²).
+    pub exposed_m2: Vec<[f64; 2]>,
     /// For each sheet and node, or [`u32::MAX`].
     of_node: Vec<u32>,
     of_post: Vec<u32>,
@@ -68,7 +68,7 @@ pub struct Mesh {
 /// A contact that has nodes.
 struct Placed<'a> {
     post: u32,
-    footprint: Footprint<'a>,
+    footprint: &'a Footprint,
     /// Whether it is smaller than a cell and has the closest node, which isn't in it.
     is_moved: bool,
 }
@@ -77,7 +77,7 @@ impl Placed<'_> {
     /// How many times better than over a whole cell what flows into it gets from its rim to the node at `out`. `node` is
     /// the one of its own next to that.
     fn reach(&self, node: [f64; 2], out: [f64; 2], cell_m: f64) -> f64 {
-        match self.footprint {
+        match *self.footprint {
             Footprint::Disc { center, radius_m } => {
                 // It flows out evenly around the disc, so this link gets the angle that its cell's side is seen at
                 let center = if self.is_moved { node } else { center };
@@ -88,7 +88,7 @@ impl Placed<'_> {
                 let distance = (out[0] - center[0]).hypot(out[1] - center[1]);
                 angle / (distance / radius_m).max(1.0 + MIN_REACH * cell_m / radius_m).ln()
             }
-            Footprint::Area { contains, .. } => {
+            Footprint::Area(ref shape) => {
                 if self.is_moved {
                     return 1.0;
                 }
@@ -96,7 +96,7 @@ impl Placed<'_> {
                 for _ in 0..12 {
                     let at = 0.5 * (inside + outside);
                     let p = [node[0] + at * (out[0] - node[0]), node[1] + at * (out[1] - node[1])];
-                    *(if contains(p) { &mut inside } else { &mut outside }) = at;
+                    *(if shape.contains_point(p) { &mut inside } else { &mut outside }) = at;
                 }
                 1.0 / (1.0 - inside).max(MIN_REACH)
             }
@@ -105,17 +105,16 @@ impl Placed<'_> {
 }
 
 impl Mesh {
-    pub fn new(scene: &Scene<'_>) -> Result<Self, SheetError> {
+    pub fn new(network: &Network) -> Self {
         scope::scope!("Mesh::new");
-        scene.validate()?;
-        let grid = scene.grid;
+        let grid = network.grid;
         let nodes = grid.nodes();
         // The next node in x and y
         let steps = [(false, 1), (true, grid.nx)];
         let is_last = |node: usize, is_y: bool| if is_y { node + grid.nx >= nodes } else { (node + 1).is_multiple_of(grid.nx) };
 
-        let mut is_used = vec![false; nodes * scene.sheets.len()];
-        for (sheet, conductances) in scene.sheets.iter().enumerate() {
+        let mut is_used = vec![false; nodes * network.sheets.len()];
+        for (sheet, conductances) in network.sheets.iter().enumerate() {
             for (is_y, step) in steps {
                 let to_next = if is_y { &conductances.to_next_y } else { &conductances.to_next_x };
                 for node in (0..nodes).filter(|&node| to_next[node] > 0.0 && !is_last(node, is_y)) {
@@ -124,8 +123,8 @@ impl Mesh {
                 }
             }
         }
-        let everywhere = (scene.between.iter().flat_map(|b| b.sheets.map(|sheet| (sheet, &b.conductance))))
-            .chain(scene.leaks.iter().map(|leak| (leak.sheet, &leak.conductance)));
+        let everywhere = (network.between.iter().flat_map(|b| b.sheets.map(|sheet| (sheet, &b.conductance))))
+            .chain(network.exposed.iter().map(|exposed| (exposed.sheet, &exposed.area_m2)));
         for (sheet, conductance) in everywhere {
             (0..nodes).filter(|&node| conductance[node] > 0.0).for_each(|node| is_used[sheet * nodes + node] = true);
         }
@@ -133,11 +132,11 @@ impl Mesh {
         // Which contact has each node
         let mut placed: Vec<Placed<'_>> = Vec::new();
         let mut contact_at = vec![NONE; is_used.len()];
-        let mut sets = Sets::new(scene.posts.len());
-        let mut touches = Vec::with_capacity(scene.posts.len());
-        for (post, contacts) in scene.posts.iter().enumerate() {
+        let mut sets = Sets::new(network.posts.len());
+        let mut touches = Vec::with_capacity(network.posts.len());
+        for (post, contacts) in network.posts.iter().enumerate() {
             let mut touching = Vec::with_capacity(contacts.contacts.len());
-            for &Contact { sheet, footprint } in &contacts.contacts {
+            for Contact { sheet, footprint } in &contacts.contacts {
                 let (own, is_moved) = nodes_of(&grid, footprint);
                 let mut is_touching = false;
                 for node in own.into_iter().map(|node| sheet * nodes + node).filter(|&node| is_used[node]) {
@@ -158,7 +157,7 @@ impl Mesh {
             count += 1;
             count - 1
         };
-        let mut of_post = vec![NONE; scene.posts.len()];
+        let mut of_post = vec![NONE; network.posts.len()];
         for post in 0..of_post.len() {
             let first = sets.first(post as u32) as usize;
             of_post[post] = if first == post { next() } else { of_post[first] };
@@ -172,7 +171,7 @@ impl Mesh {
             .collect();
 
         let mut links = Vec::new();
-        for (sheet, conductances) in scene.sheets.iter().enumerate() {
+        for (sheet, conductances) in network.sheets.iter().enumerate() {
             for node in 0..nodes {
                 for (is_y, step) in steps {
                     let conductance = (if is_y { &conductances.to_next_y } else { &conductances.to_next_x })[node];
@@ -196,7 +195,7 @@ impl Mesh {
                 }
             }
         }
-        for (index, between) in scene.between.iter().enumerate() {
+        for (index, between) in network.between.iter().enumerate() {
             for (node, &conductance) in between.conductance.iter().enumerate() {
                 let unknowns = between.sheets.map(|sheet| of_node[sheet * nodes + node]);
                 if conductance > 0.0 && unknowns[0] != unknowns[1] {
@@ -205,25 +204,25 @@ impl Mesh {
                 }
             }
         }
-        for (index, link) in scene.links.iter().enumerate() {
+        for (index, link) in network.links.iter().enumerate() {
             let unknowns = link.posts.map(|post| of_post[post]);
             if unknowns[0] != unknowns[1] {
                 let place = LinkPlace::Posts(index as u32);
                 links.push(MeshLink { unknowns, conductance: link.conductance, reach: 1.0, place });
             }
         }
-        let mut leaks = vec![0.0; count as usize];
-        for leak in &scene.leaks {
-            for (node, &conductance) in leak.conductance.iter().enumerate().filter(|(_, g)| **g > 0.0) {
-                leaks[of_node[leak.sheet * nodes + node] as usize] += conductance;
+        let mut exposed_m2 = vec![[0.0; 2]; count as usize];
+        for exposed in &network.exposed {
+            for (node, &area) in exposed.area_m2.iter().enumerate().filter(|(_, area)| **area > 0.0) {
+                exposed_m2[of_node[exposed.sheet * nodes + node] as usize][exposed.face] += area;
             }
         }
-        Ok(Self { grid, links, leaks, of_node, of_post, touches })
+        Self { grid, links, exposed_m2, of_node, of_post, touches }
     }
 
     /// How many unknowns there are.
     pub fn unknowns(&self) -> usize {
-        self.leaks.len()
+        self.exposed_m2.len()
     }
 
     /// The unknown of a node, by its [`Grid::index`]. `None` if nothing flows there.
@@ -265,9 +264,10 @@ impl Mesh {
     }
 }
 
-/// The nodes in a footprint. If it is too small to have any, it is the closest one, and `true`.
-fn nodes_of(grid: &Grid, footprint: Footprint<'_>) -> (Vec<usize>, bool) {
-    let (inside, center): (Vec<usize>, _) = match footprint {
+/// The nodes in a footprint. If it is too small to have any, it is the one whose cell it is in, and `true`. None if it is
+/// beside the grid.
+fn nodes_of(grid: &Grid, footprint: &Footprint) -> (Vec<usize>, bool) {
+    let (inside, center): (Vec<usize>, _) = match *footprint {
         Footprint::Disc { center, radius_m } => {
             let is_inside = |&node: &usize| {
                 let p = grid.position(node);
@@ -276,10 +276,17 @@ fn nodes_of(grid: &Grid, footprint: Footprint<'_>) -> (Vec<usize>, bool) {
             let [min, max] = [-radius_m, radius_m].map(|r| [center[0] + r, center[1] + r]);
             (grid.within(min, max).filter(is_inside).collect(), center)
         }
-        Footprint::Area { min, max, contains } => (
-            grid.within(min, max).filter(|&node| contains(grid.position(node))).collect(),
-            [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1])],
-        ),
+        Footprint::Area(ref shape) => {
+            let (min, max) = shape.aabb();
+            let inside = grid.within(min, max).filter(|&node| shape.contains_point(grid.position(node)));
+            (inside.collect(), [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1])])
+        }
     };
-    if inside.is_empty() { (vec![grid.nearest(center)], true) } else { (inside, false) }
+    if !inside.is_empty() {
+        return (inside, false);
+    }
+    let nearest = grid.nearest(center);
+    let p = grid.position(nearest);
+    let is_in_cell = (0..2).all(|k| (p[k] - center[k]).abs() < 0.5001 * grid.cell_m);
+    (if is_in_cell { vec![nearest] } else { Vec::new() }, true)
 }

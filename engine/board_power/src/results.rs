@@ -2,9 +2,8 @@
 
 use std::fmt;
 
+use electrothermal_25d::{BarrelId, SheetMap};
 use serde::{Deserialize, Serialize};
-
-use crate::{JoinedBy, Resistors};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerminalResult {
@@ -31,6 +30,8 @@ pub struct ViaStretch {
 pub struct ViaResult {
     /// Index into [`pcb_import::PcbBoard::drills`].
     pub drill: usize,
+    /// What it is in the scene.
+    pub barrel: BarrelId,
     pub net: String,
     pub position_m: [f64; 2],
     pub drill_diameter_m: f64,
@@ -53,29 +54,19 @@ pub struct PartResult {
     pub power_w: f64,
 }
 
-/// One layer of one net, as a picture: row by row from the lowest y. NaN where the net has no copper that is connected
-/// to a terminal.
+/// One layer of one net.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayerMap {
     /// In the stackup.
     pub row: usize,
     pub net: String,
-    /// Where the first cell is (metres).
-    pub origin_m: [f64; 2],
-    pub cell_m: f64,
-    pub nx: usize,
-    pub voltage_v: Vec<f32>,
-    /// In A/m². Also NaN on pads with a terminal and in vias, where it isn't known. At a sharp inner corner it has no limit, so the peak there grows as the
-    /// cells get smaller.
-    pub current_density_a_m2: Vec<f32>,
-    /// To the next cell in x, and in y.
-    pub resistors: [Resistors; 2],
-    /// The cells that are one node with others, in order.
-    pub joined: Vec<(u32, JoinedBy)>,
+    /// Its ids of terminals and resistors are the places in the lists of the config. Those of barrels are
+    /// [`ViaResult::barrel`].
+    pub sheet: SheetMap,
 }
 
-/// One copper layer of the whole board, with the dielectric next to it. In the order of [`LayerMap`], and NaN beside the
-/// board.
+/// One copper layer of the whole board, with the dielectric next to it, row by row from the lowest y. NaN beside
+/// the board.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TemperatureMap {
     /// In the stackup.
@@ -162,6 +153,19 @@ impl PowerResults {
     pub fn resistance_ohm(&self, from: usize, to: usize) -> f64 {
         let (from, to) = (&self.terminals[from], &self.terminals[to]);
         (from.voltage_v - to.voltage_v) / from.current_a
+    }
+
+    /// The part of the power in the copper that is lost where it is narrower than this many cells, from 0 to 1. There the
+    /// current has little room to bend in, so with a large part, smaller cells give a better result.
+    pub fn narrow_share(&self, cells: f64) -> f64 {
+        let narrow_w: f64 = self.layers.iter().map(|layer| layer.sheet.narrow_w(cells, 1e-9 * self.copper_w)).sum();
+        if self.copper_w > 0.0 { narrow_w / self.copper_w } else { 0.0 }
+    }
+
+    /// How many nodes there are, and how many resistors between them on the layers.
+    pub fn network_size(&self) -> [usize; 2] {
+        let sizes = self.layers.iter().map(|layer| layer.sheet.size());
+        sizes.fold([0; 2], |sum, size| [sum[0] + size[0], sum[1] + size[1]])
     }
 
     /// Lost in the board and in its series parts (W).

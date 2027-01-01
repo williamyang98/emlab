@@ -110,15 +110,15 @@ fn layers_of<'a>(solved: &'a SolvedPower, map: PowerMap) -> Vec<CellMap<'a>> {
     }
     let layer = |(m, share): (&'a LayerMap, &'a Vec<f32>)| {
         let values = match map {
-            PowerMap::Voltage => &m.voltage_v,
-            PowerMap::Current => &m.current_density_a_m2,
+            PowerMap::Voltage => &m.sheet.voltage_v,
+            PowerMap::Current => &m.sheet.current_density_a_m2,
             PowerMap::Mesh => share,
             PowerMap::Copper | PowerMap::Temperature => return None,
         };
         // All of a pad or a hole is one node, so nobody knows how the current flows in it
-        let joined = m.joined.iter().filter(|_| map == PowerMap::Current);
+        let joined = m.sheet.joined.iter().filter(|_| map == PowerMap::Current);
         let unknown = joined.map(|&(node, _)| node).collect();
-        Some(CellMap { row: m.row, net: Some(&m.net), origin_m: m.origin_m, cell_m: m.cell_m, nx: m.nx, values, unknown })
+        Some(CellMap { row: m.row, net: Some(&m.net), origin_m: m.sheet.grid.origin, cell_m: m.sheet.grid.cell_m, nx: m.sheet.grid.nx, values, unknown })
     };
     results.layers.iter().zip(&solved.copper_shares).filter_map(layer).collect()
 }
@@ -184,7 +184,7 @@ pub(crate) struct Pictures(RefCell<HashMap<(PowerMap, bool), Rc<Pictured>>>);
 
 /// Of the current in each resistor.
 fn resistor_scale(results: &PowerResults) -> Scale {
-    let of_all = results.layers.iter().flat_map(|layer| &layer.resistors);
+    let of_all = results.layers.iter().flat_map(|layer| &layer.sheet.resistors);
     scale_of_values(of_all.flat_map(|of| &of.current_a).map(|current| current.abs()).collect(), true, 1e3, "mA")
 }
 

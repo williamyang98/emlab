@@ -2,33 +2,33 @@
 //! the power that is lost, how hot that makes the board, and which limits that breaks.
 //!
 //! ```text
-//! PcbBoard + PowerConfig ──► electrical sheets ──► voltage, current ──► heat ──► temperature ──┐
-//!                                    ▲                                                         │
-//!                                    └────────── resistance of the warmer copper ◄─────────────┘
+//! PcbBoard + PowerConfig ──► BoardScene ──► mesh, solve ──► PowerResults
+//!                                           electrothermal_25d
 //! ```
 //!
 //! Current or voltage is put on [`Terminal`]s: pins such as `U4.29`, or places on the copper. All copper that they
-//! connect to is solved, on every layer, with [`sheet_25d`].
+//! connect to is solved, on every layer. This knows boards, pins and limits, and [`electrothermal_25d`] knows how current
+//! and heat flow. [`analyze`] does all steps at once.
 //!
 //! @design(board_power)
 
 mod config;
-mod copper;
-mod electrical;
-mod heat;
 mod jobs;
-mod network;
 mod results;
 mod run;
+mod scene;
 
-pub use config::{Drive, HeatConfig, HeatSource, Limits, Place, PowerConfig, SeriesPart, Terminal};
+pub use config::{HeatConfig, HeatSource, Limits, Place, PowerConfig, SeriesPart, Terminal};
+pub use electrothermal_25d::{Drive, JoinedBy, Resistor, Resistors, SheetMap};
 pub use jobs::{AnalyzePower, register_jobs};
-pub use network::{JoinedBy, Resistor, Resistors};
 pub use results::{
     HeatResults, Hottest, LayerMap, PartResult, PowerResults, Problem, TemperatureMap, TerminalResult, ViaResult,
     ViaStretch,
 };
 pub use run::analyze;
+pub use scene::BoardScene;
+
+use electrothermal_25d::ElectrothermalError;
 
 /// Why a board can't be analysed.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, thiserror::Error)]
@@ -46,5 +46,16 @@ pub enum PowerError {
     NoWayBack { terminal: String, excess_a: f64 },
 
     #[error("the solver failed: {0}")]
-    Solver(#[from] sheet_25d::SheetError),
+    Solver(ElectrothermalError),
+}
+
+impl From<ElectrothermalError> for PowerError {
+    fn from(error: ElectrothermalError) -> Self {
+        match error {
+            ElectrothermalError::InvalidPoint(reason) => Self::InvalidConfig(reason),
+            ElectrothermalError::NotOnCopper(place) => Self::NotOnCopper(place),
+            ElectrothermalError::Unbalanced { terminal, excess_a } => Self::NoWayBack { terminal, excess_a },
+            other => Self::Solver(other),
+        }
+    }
 }

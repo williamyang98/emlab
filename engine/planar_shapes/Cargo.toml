@@ -1,0 +1,8 @@
+[package]
+name = "planar_shapes"
+version = "0.1.0"
+edition = "2024"
+description = "Flat shapes in metres, such as traces, pads and polygons with holes, and where a line crosses them"
+
+[dependencies]
+serde = { workspace = true }
