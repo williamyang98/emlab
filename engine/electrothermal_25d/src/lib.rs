@@ -34,11 +34,32 @@
 //! # Ok::<(), ElectrothermalError>(())
 //! ```
 //!
+//! The networks can be solved by any [`Method`], with the same results. A [`MethodChoice`] is
+//! automatic by default, and goes by how large they are:
+//!
+//! ```
+//! # use electrothermal_25d::*;
+//! # let mut scene = ContinuousScene25d::new();
+//! # let copper = scene.add_material(Material25d::copper());
+//! # let top = scene.add_sheet("top", copper, MaterialId::AIR, 35e-6);
+//! # let net = scene.add_net("supply");
+//! # scene.add_shape(top, net, PlanarShape::rect([0.0, 0.0], [20e-3, 5e-3]));
+//! # let pad = |x: f64| vec![Contact { net, pads: vec![(top, PlanarShape::circle([x, 2e-3], 1e-3))] }];
+//! # let port = scene.add_port("across", pad(3e-3), pad(17e-3));
+//! # let point = OperatingPoint { drives: vec![(port, Drive::Current(1.0))], ..OperatingPoint::default() };
+//! let mesh = Mesher25d::default().mesh(&scene)?;
+//! let direct = SceneSolver25d::new(mesh.clone()).with_method(Method::Direct).solve(&point)?;
+//! let multigrid = SceneSolver25d::new(mesh).with_method(Method::Multigrid).solve(&point)?;
+//! assert!(direct.differences(&multigrid).unwrap().voltage_v < 1e-9);
+//! # Ok::<(), ElectrothermalError>(())
+//! ```
+//!
 //! It knows no boards, pins or limits. Lengths are in metres.
 //!
 //! @design(board_power)
 
 mod mesher;
+mod method;
 mod network;
 mod operating_point;
 mod ports;
@@ -47,11 +68,12 @@ mod scene;
 mod solver;
 
 pub use mesher::{BridgedGap, DiscreteScene25d, ElectricalMesh, Mesher25d, SheetMesh, ThermalMesh};
+pub use method::{Method, MethodChoice, SolvedBy, Unknowns};
 pub use network::Grid;
 pub use operating_point::{Cooling, Drive, OperatingPoint};
 pub use planar_shapes::PlanarShape;
 pub use results::{
-    BarrelState, HeatSheet, Hottest, JoinedBy, PortState, Resistor, Resistors, SheetMap, SideState, Solution25d, Stretch, Temperatures,
+    BarrelState, Differences, HeatSheet, Hottest, JoinedBy, PortState, Resistor, Resistors, SheetMap, SideState, Solution25d, Stretch, Temperatures,
     Way,
 };
 pub use scene::{
@@ -79,12 +101,12 @@ pub enum ElectrothermalError {
     )]
     Unbalanced { port: String, excess_a: f64 },
 
-    #[error("the matrix can't be factorised: {0}")]
-    Factorisation(String),
+    #[error("the matrix can't be solved: {0}")]
+    Unsolved(String),
 }
 
 impl From<network::SolveError> for ElectrothermalError {
     fn from(error: network::SolveError) -> Self {
-        Self::Factorisation(error.0)
+        Self::Unsolved(error.0)
     }
 }

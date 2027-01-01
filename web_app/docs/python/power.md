@@ -135,6 +135,38 @@ for amps in (1.0, 2.0, 3.0):
 # 3 A: 89 C
 ```
 
+## Choosing the solver
+
+The same mesh can be solved in two ways. `"direct"` factorises its matrix, which is exact. `"multigrid"` corrects a guess, which
+needs far less time and memory for a large board. Without a `method`, it goes by how large the mesh is, and the result says what was
+used:
+
+```python
+mesh = board_power.mesher(warm).mesh(scene.scene)
+direct = SceneSolver25d(mesh, method="direct").solve(scene.point)
+multigrid = SceneSolver25d(mesh, method="multigrid").solve(scene.point)
+apart = direct.differences(multigrid)
+print(apart.voltage_v < 1e-8, apart.current_a < 1e-6, apart.celsius < 1e-4)
+
+print(board_power.solve(demo, warm).heat_solved_by.method)
+print(board_power.solve(demo, warm.replace(method="multigrid")).heat_solved_by.method)
+# True True True
+# direct
+# multigrid
+```
+
+`multigrid_from` is the size where it switches, if nobody chose. The current and the heat each go by their own:
+
+```python
+mixed = board_power.solve(demo, warm.replace(multigrid_from=20_000))
+for by in (mixed.current_solved_by, mixed.heat_solved_by):
+    print(by.method, "-", by.reason)
+# direct - 909 unknowns, fewer than 20,000
+# multigrid - 68,565 unknowns, at least 20,000
+```
+
+`differences` has the largest ones in any place. So you can check a board of your own once, and then use the faster one.
+
 `examples/demo_board_power.py` does all of this with the Olimex board.
 
 ## Without a board

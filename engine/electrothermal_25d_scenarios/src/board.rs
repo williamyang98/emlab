@@ -1,8 +1,8 @@
 //! A board with one trace that a current heats, and what is measured on it.
 
 use electrothermal_25d::{
-    Contact, ContinuousScene25d, Cooling, Drive, ElectrothermalError, LayerId, Material25d, MaterialId, Mesher25d, NetId,
-    OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d, Temperatures,
+    Contact, ContinuousScene25d, Cooling, Differences, Drive, ElectrothermalError, LayerId, Material25d, MaterialId, Mesher25d,
+    Method, NetId, OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d, Temperatures,
 };
 use job_pool::{Job, JobContext, JobError};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,21 @@ pub(crate) struct Rise {
     pub neighbour: Option<f64>,
     /// Above or below the middle of the trace, on the first of the planes.
     pub plane: Option<f64>,
+    /// How far the two methods are apart, if it was solved with both.
+    pub between_methods: Option<BetweenMethods>,
+}
+
+/// One mesh, solved with each [`Method`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BetweenMethods {
+    /// Of the trace where it is hottest (K), for each of [`Method::ALL`].
+    pub peaks: [f64; 2],
+    /// Across the supply (V), for each of them.
+    pub voltages: [f64; 2],
+    /// Anywhere.
+    pub differences: Differences,
+    /// Of the networks for the current and for the heat.
+    pub unknowns: [usize; 2],
 }
 
 /// Copper has its resistance at this temperature, so the air has it too.
@@ -199,9 +214,7 @@ impl TraceBoard {
         check: impl Fn() -> Result<(), E>,
     ) -> Result<Vec<Rise>, E> {
         let Scene { scene, supply, between_tabs, trace, plane } = self.scene();
-        let [current_cell, heat_cell] = self.cells;
-        let mesher = Mesher25d { current_cell_m: current_cell * MM, heat_cell_m: Some(heat_cell * MM) };
-        let mut solver = SceneSolver25d::new(mesher.mesh(&scene)?);
+        let mut solver = SceneSolver25d::new(self.mesher().mesh(&scene)?);
         // Without cooling, all of it is at 20 °C
         let cold_ohm = match between_tabs {
             Some(tabs) => {
@@ -213,28 +226,60 @@ impl TraceBoard {
             None => None,
         };
         let middle = 0.5 * self.size[0];
-        let to_top = if self.place == Place::Middle { 0.0 } else { 1.0 };
-        let solve = |&Load { amps, to_air_w_m2k }: &Load| {
+        let solve = |&load: &Load| {
             check()?;
-            let amps = self.solved_part() * amps;
-            let warm = solver.solve(&OperatingPoint {
-                drives: vec![(supply, Drive::Current(amps))],
-                cooling: Some(Cooling { ambient_c: AMBIENT_C, to_air_w_m2k: [to_top * to_air_w_m2k, to_air_w_m2k] }),
-                ..OperatingPoint::default()
-            })?;
+            let warm = solver.solve(&self.warm(supply, load))?;
             let temperatures = settled(&warm)?;
             let at = |layer: LayerId, y: f64| rise_at(temperatures, layer, [middle, y]);
             Ok(Rise {
                 peak: temperatures.hottest.celsius - AMBIENT_C,
                 between_tabs: cold_ohm.map(|(tabs, cold_ohm)| {
-                    let warm_ohm = warm.port(tabs).voltage_v / amps;
+                    let warm_ohm = warm.port(tabs).voltage_v / (self.solved_part() * load.amps);
                     (warm_ohm / cold_ohm - 1.0) / self.resistance_per_k
                 }),
                 neighbour: self.neighbour.map(|gap| at(trace, self.y + self.width + gap)),
                 plane: plane.map(|plane| at(plane, self.y)),
+                between_methods: None,
             })
         };
         loads.iter().map(solve).collect()
+    }
+
+    /// The same mesh with each [`Method`], which has to lead to the same.
+    fn compare_methods<E: From<ElectrothermalError>>(&self, load: Load, check: impl Fn() -> Result<(), E>) -> Result<Rise, E> {
+        let Scene { scene, supply, .. } = self.scene();
+        let mesh = self.mesher().mesh(&scene)?;
+        let point = self.warm(supply, load);
+        let solve = |method: Method| {
+            check()?;
+            let solution = SceneSolver25d::new(mesh.clone()).with_method(method).solve(&point)?;
+            settled(&solution)?;
+            Ok::<_, E>(solution)
+        };
+        let [direct, multigrid] = Method::ALL;
+        let solutions = [solve(direct)?, solve(multigrid)?];
+        let [direct, multigrid] = &solutions;
+        let differences = direct.differences(multigrid);
+        let differences = differences.ok_or_else(|| ElectrothermalError::InvalidPoint("the solutions have other cells".into()))?;
+        let peaks = solutions.each_ref().map(|of| of.temperatures.as_ref().map_or(f64::NAN, |of| of.hottest.celsius - AMBIENT_C));
+        let voltages = solutions.each_ref().map(|of| of.port(supply).voltage_v);
+        let unknowns = [direct.current_solved_by, direct.heat_solved_by].map(|by| by.map_or(0, |by| by.unknowns));
+        let between_methods = Some(BetweenMethods { peaks, voltages, differences, unknowns });
+        Ok(Rise { peak: peaks[0], between_tabs: None, neighbour: None, plane: None, between_methods })
+    }
+
+    fn mesher(&self) -> Mesher25d {
+        let [current_cell, heat_cell] = self.cells;
+        Mesher25d { current_cell_m: current_cell * MM, heat_cell_m: Some(heat_cell * MM) }
+    }
+
+    fn warm(&self, supply: PortId, Load { amps, to_air_w_m2k }: Load) -> OperatingPoint {
+        let to_top = if self.place == Place::Middle { 0.0 } else { 1.0 };
+        OperatingPoint {
+            drives: vec![(supply, Drive::Current(self.solved_part() * amps))],
+            cooling: Some(Cooling { ambient_c: AMBIENT_C, to_air_w_m2k: [to_top * to_air_w_m2k, to_air_w_m2k] }),
+            ..OperatingPoint::default()
+        }
     }
 }
 
@@ -265,11 +310,13 @@ fn rise_at(temperatures: &Temperatures, layer: LayerId, place: [f64; 2]) -> f64 
     of_layer.map_or(f64::NAN, |(_, celsius)| f64::from(celsius[node]) - AMBIENT_C)
 }
 
-/// Solves a board for several loads, on one thread.
+/// Solves a board for several loads.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HeatTrace {
     pub board: TraceBoard,
     pub loads: Vec<Load>,
+    /// Solves each with both methods, and fills in [`Rise::between_methods`] instead of what is measured on a board.
+    pub compares_methods: bool,
 }
 
 impl Job for HeatTrace {
@@ -284,6 +331,12 @@ impl Job for HeatTrace {
                 Self(JobError::Failed(why))
             }
         }
-        self.board.solve(&self.loads, || context.check_stop().map_err(|why| Ended(why.into()))).map_err(|Ended(why)| why)
+        let check = || context.check_stop().map_err(|why| Ended(why.into()));
+        let rises = if self.compares_methods {
+            self.loads.iter().map(|&load| self.board.compare_methods(load, check)).collect()
+        } else {
+            self.board.solve(&self.loads, check)
+        };
+        rises.map_err(|Ended(why)| why)
     }
 }

@@ -1,5 +1,5 @@
 //! DC Power: what is put on the board is in [`setup`], what comes of it in [`outcome`], the maps on the board in [`map`], the
-//! tab with all numbers in [`results`], and the one with the resistors behind them in [`mesh_view`]. This runs the solver and
+//! tab with all numbers in [`results`], the choice of a solver in [`solver_panel`], and the one with the resistors behind them in [`mesh_view`]. This runs the solver and
 //! says what a click does.
 //!
 //! @design(board_power)
@@ -10,6 +10,7 @@ mod sight;
 mod outcome;
 mod results;
 mod setup;
+mod solver_panel;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_tests;
 
@@ -29,7 +30,7 @@ use crate::{
     ports::{middle, pads, pin_name, pins},
     search::Bounds,
 };
-use board_power::{AnalyzePower, CopperUse, Drive, HeatConfig, Limits, MeshPower, Place, PowerConfig, PowerMesh, PowerResults};
+use board_power::{AnalyzePower, CopperUse, Drive, HeatConfig, Limits, MeshPower, MethodChoice, Place, PowerConfig, PowerMesh, PowerResults};
 use map::{Pictures, PowerMap};
 use mesh_view::{MeshPart, Network};
 use outcome::ResultTab;
@@ -148,9 +149,10 @@ struct MeshOfChoice {
     running: Option<(PowerConfig, Shared<PcbBoard>, JobHandle<MeshPower>)>,
 }
 
-/// A config with only what its mesh depends on. Currents, voltages and the air don't change it.
+/// A config with only what its mesh depends on. Currents, voltages, the air and how it is
+/// solved don't change it.
 fn mesh_key(config: &PowerConfig) -> PowerConfig {
-    let mut key = PowerConfig { limits: Limits::default(), ..config.clone() };
+    let mut key = PowerConfig { limits: Limits::default(), method: MethodChoice::default(), ..config.clone() };
     if let Some(heat) = &mut key.heat {
         let HeatConfig { ambient_c, to_air_w_m2k, .. } = HeatConfig::default();
         (heat.ambient_c, heat.to_air_w_m2k) = (ambient_c, to_air_w_m2k);
@@ -208,6 +210,8 @@ pub(super) struct PowerTab {
     network: Network,
     /// The view is close enough for them.
     shows_resistors: bool,
+    /// The Solver panel is open, which says how large the mesh is.
+    shows_solver: bool,
     /// Below the board.
     tab: ResultTab,
     /// On the Results tab.
@@ -238,6 +242,7 @@ impl Default for PowerTab {
             mesh: MeshOfChoice::default(),
             network: Network::Current,
             shows_resistors: false,
+            shows_solver: false,
             tab: ResultTab::Loads,
             results_tab: ResultTab::Loads,
             error: None,
@@ -557,7 +562,14 @@ impl PcbImportPage {
     }
 
     pub(super) fn is_power_outdated(&self, solved: &SolvedPower) -> bool {
-        self.power.config() != solved.config || solved.board.stackup != self.board.stackup
+        let config = self.power.config();
+        // Another choice that leads to the same method changes nothing
+        let has_other_method = [solved.results.current_solved_by, solved.results.heat_solved_by]
+            .into_iter()
+            .flatten()
+            .any(|by| config.method.of_network(by.unknowns).method != by.method);
+        let config = PowerConfig { method: solved.config.method, ..config };
+        config != solved.config || has_other_method || solved.board.stackup != self.board.stackup
     }
 
     /// For a job. Another board clears all results, and only the stackup can be edited, so an earlier copy often still holds.
@@ -570,7 +582,9 @@ impl PcbImportPage {
 
     /// Makes the mesh of what is chosen, if somebody looks at it, or a result should tell which gaps it has closed.
     fn follow_mesh(&mut self, ctx: &egui::Context) {
-        let is_needed = self.nav.is_at(Tool::Power, ToolTab::Mesh) || self.power.solved.is_some() || self.power.running.is_some();
+        let Self { nav, power, .. } = &*self;
+        let is_needed =
+            nav.is_at(Tool::Power, ToolTab::Mesh) || power.shows_solver || power.solved.is_some() || power.running.is_some();
         let Some(config) = self.power.mesh_config().filter(|_| is_needed) else { return };
         let is_of_now = |of: &PowerConfig, on: &PcbBoard| *of == config && on.stackup == self.board.stackup;
         let mesh = &self.power.mesh;
@@ -618,6 +632,7 @@ impl PcbImportPage {
                     self.incomplete_board_ui(ui);
                     self.cooling_panel_ui(ui);
                     self.limits_panel_ui(ui);
+                    self.solver_panel_ui(ui);
                 });
             });
         self.follow_mesh(ui.ctx());

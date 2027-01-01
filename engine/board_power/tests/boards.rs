@@ -1,8 +1,8 @@
 //! Boards made up for this, whose results can be worked out by hand.
 
 use board_power::{
-    BoardScene, Drive, HeatConfig, HeatSource, JoinedBy, Limits, Place, Port, PortResult, PowerConfig, PowerError, PowerResults, PowerMesh, Problem,
-    SeriesPart, Side, analyze, mesh,
+    BoardScene, Drive, HeatConfig, HeatSource, JoinedBy, Limits, Method, Place, Port, PortResult, PowerConfig, PowerError, PowerMesh, PowerResults,
+    Problem, SeriesPart, Side, analyze, mesh,
 };
 use electrothermal_25d::{Barrel, PortId, SceneSolver25d};
 use pcb_import::{CopperFeature, CopperLayer, DrillHole, FeatureRole, PcbBoard};
@@ -515,6 +515,29 @@ fn the_steps_by_hand_give_the_same() {
     let discrete = config.mesher().mesh(&scene.scene).unwrap();
     let steps = PowerMesh::new(&scene, &config.mesher(), &discrete).unwrap();
     assert!(format!("{steps:?}") == format!("{:?}", mesh(&board, &config).unwrap()), "the meshes differ");
+}
+
+/// The config chooses the method, and nothing else changes.
+#[test]
+fn a_board_is_the_same_with_each_method() {
+    let board = strips(&["GND", "3V3"]);
+    let ports = vec![supply("A.1", 3.3, "A.0"), load("B.1", 1.0, "B.0")];
+    let config = PowerConfig { heat: Some(HeatConfig::default()), ..without_heat(ports) };
+    let [direct, multigrid] = Method::ALL.map(|method| {
+        let results = analyze(&board, &PowerConfig { method: method.into(), ..config.clone() }).unwrap();
+        assert_eq!([results.current_solved_by, results.heat_solved_by].map(|by| by.unwrap().method), [method; 2]);
+        results
+    });
+    is_near(multigrid.copper_w, direct.copper_w, 1e-6, "copper");
+    is_near(multigrid.ports[1].voltage_v, direct.ports[1].voltage_v, 1e-7, "load");
+    is_near(multigrid.headroom.unwrap(), direct.headroom.unwrap(), 1e-5, "headroom");
+    let [a, b] = [&direct, &multigrid].map(|results| results.heat.as_ref().unwrap().hottest.celsius);
+    is_near(b, a, 1e-6, "hottest");
+    // The mesh says beforehand what an automatic choice leads to
+    let automatic = analyze(&board, &config).unwrap();
+    let unknowns = mesh(&board, &config).unwrap().unknowns;
+    assert_eq!(automatic.current_solved_by, unknowns.current.map(|count| config.method.of_network(count)));
+    assert_eq!(automatic.heat_solved_by, unknowns.heat.map(|count| config.method.of_network(count)));
 }
 
 /// A via that is only in the scene does what one on the board does.

@@ -4,6 +4,9 @@ Draw a `ContinuousScene25d` in metres, mesh it with a `Mesher25d`, and solve the
 `SceneSolver25d`. An `OperatingPoint` says what voltage or current each port has, and how the scene is cooled. Warmer copper
 resists more, so the solver goes on until the current and the temperature agree.
 
+Every mesh can be solved by a factorisation or by multigrid, with the same results. Without a `method`, `SceneSolver25d` goes by
+how large the mesh is.
+
 It knows no boards, pins or limits. For a board, start from `em_lab.board_power`.
 """
 
@@ -14,6 +17,7 @@ from ._native.electrothermal_25d import (
     Contact,
     ContinuousScene25d,
     Cooling,
+    Differences,
     DiscreteScene25d,
     Drive,
     Grid,
@@ -36,6 +40,7 @@ from ._native.electrothermal_25d import (
     SheetOp,
     SideState,
     Solution25d,
+    SolvedBy,
     Stretch,
     TemperatureMap,
     Temperatures,
@@ -48,6 +53,7 @@ __all__ = [
     "Contact",
     "ContinuousScene25d",
     "Cooling",
+    "Differences",
     "DiscreteScene25d",
     "Drive",
     "Grid",
@@ -70,6 +76,7 @@ __all__ = [
     "SheetOp",
     "SideState",
     "Solution25d",
+    "SolvedBy",
     "Stretch",
     "TemperatureMap",
     "Temperatures",

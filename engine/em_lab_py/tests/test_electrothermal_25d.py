@@ -229,3 +229,32 @@ def test_what_makes_no_sense_is_refused() -> None:
     empty = ContinuousScene25d()
     with pytest.raises(ValueError, match="no sheet"):
         empty.validate()
+
+
+def test_all_methods_solve_a_mesh_alike() -> None:
+    scene, port, chip = two_sheets()
+    mesh = Mesher25d().mesh(scene)
+    point = OperatingPoint(drives={port: Drive.current(2.0)}, heat_w={chip: 0.2}, cooling=Cooling(25.0))
+    direct = SceneSolver25d(mesh, method="direct").solve(point)
+    multigrid = SceneSolver25d(mesh, method="multigrid").solve(point)
+    for solution, method in ((direct, "direct"), (multigrid, "multigrid")):
+        assert solution.current_solved_by is not None and solution.current_solved_by.method == method
+        assert solution.heat_solved_by is not None and solution.heat_solved_by.method == method
+    apart = direct.differences(multigrid)
+    assert apart.voltage_v < 1e-6 * direct.ports[port].voltage_v
+    assert apart.current_a < 1e-5
+    assert apart.celsius is not None and apart.celsius < 1e-4
+
+    # A network as small as this one is factorised, unless someone chooses
+    automatic = SceneSolver25d(mesh)
+    assert automatic.method is None
+    assert automatic.multigrid_from == 100_000
+    by = automatic.solve(point).current_solved_by
+    assert by is not None and (by.method, by.multigrid_from) == ("direct", 100_000)
+    by = SceneSolver25d(mesh, multigrid_from=10).solve(point).current_solved_by
+    assert by is not None and by.method == "multigrid"
+    with pytest.raises(ValueError, match="'direct', 'multigrid' or None"):
+        SceneSolver25d(mesh, method="magic")  # type: ignore[arg-type]
+    cold = SceneSolver25d(mesh).solve(OperatingPoint(drives={port: Drive.current(2.0)}))
+    with pytest.raises(ValueError, match="different"):
+        direct.differences(cold)

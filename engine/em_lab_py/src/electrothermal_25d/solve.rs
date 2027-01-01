@@ -3,8 +3,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use electrothermal_25d::{
-    BarrelState, Cooling, Drive, Grid, HeatSourceId, Hottest, OperatingPoint, PortId, PortState, SceneSolver25d, SideState,
-    Solution25d, Stretch,
+    BarrelState, Cooling, Differences, Drive, Grid, HeatSourceId, Hottest, Method, MethodChoice, OperatingPoint, PortId,
+    PortState, SceneSolver25d, SideState, Solution25d, SolvedBy, Stretch,
 };
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::{
@@ -21,7 +21,86 @@ use crate::{
     arrays::Reals,
     electrostatic_2d::array2,
     fields::{class_repr, float_repr, set_fields},
+    value_err,
 };
+
+fn method_name(method: Method) -> &'static str {
+    match method {
+        Method::Direct => "direct",
+        Method::Multigrid => "multigrid",
+    }
+}
+
+/// `None` is automatic.
+pub(crate) fn method_from_py(name: Option<&str>) -> PyResult<Option<Method>> {
+    let find = |name: &str| {
+        let found = Method::ALL.into_iter().find(|&method| method_name(method) == name);
+        found.ok_or_else(|| value_err(format!("method is 'direct', 'multigrid' or None, not '{name}'")))
+    };
+    name.map(find).transpose()
+}
+
+pub(crate) fn method_to_py(choice: MethodChoice) -> Option<&'static str> {
+    choice.always.map(method_name)
+}
+
+/// As Python writes it.
+pub(crate) fn method_repr(choice: MethodChoice) -> String {
+    method_to_py(choice).map_or_else(|| "None".to_owned(), |name| format!("'{name}'"))
+}
+
+/// How one of the two networks was solved.
+#[pyclass(name = "SolvedBy", module = "em_lab.electrothermal_25d", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PySolvedBy {
+    method: &'static str,
+    unknowns: usize,
+    multigrid_from: Option<usize>,
+    /// Why it is this method.
+    reason: String,
+}
+
+impl From<SolvedBy> for PySolvedBy {
+    fn from(by: SolvedBy) -> Self {
+        Self { method: method_name(by.method), unknowns: by.unknowns, multigrid_from: by.multigrid_from, reason: by.reason() }
+    }
+}
+
+#[pymethods]
+impl PySolvedBy {
+    fn __repr__(&self) -> String {
+        let from = self.multigrid_from.map_or_else(|| "None".to_owned(), |from| from.to_string());
+        let fields = [("method", format!("'{}'", self.method)), ("unknowns", self.unknowns.to_string()), ("multigrid_from", from)];
+        class_repr("SolvedBy", &fields)
+    }
+}
+
+/// The largest differences between two solutions.
+#[pyclass(name = "Differences", module = "em_lab.electrothermal_25d", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PyDifferences {
+    voltage_v: f64,
+    current_a: f64,
+    celsius: Option<f64>,
+}
+
+impl From<Differences> for PyDifferences {
+    fn from(Differences { voltage_v, current_a, celsius }: Differences) -> Self {
+        Self { voltage_v, current_a, celsius }
+    }
+}
+
+#[pymethods]
+impl PyDifferences {
+    fn __repr__(&self) -> String {
+        let fields = [
+            ("voltage_v", float_repr(self.voltage_v)),
+            ("current_a", float_repr(self.current_a)),
+            ("celsius", float_repr(self.celsius)),
+        ];
+        class_repr("Differences", &fields)
+    }
+}
 
 /// What is known about a port.
 #[pyclass(name = "Drive", module = "em_lab.electrothermal_25d", frozen, eq, from_py_object)]
@@ -420,6 +499,21 @@ impl PySolution25d {
         self.temperatures.as_ref().map(|temperatures| temperatures.clone_ref(py))
     }
 
+    #[getter]
+    fn current_solved_by(&self) -> Option<PySolvedBy> {
+        self.inner.current_solved_by.map(Into::into)
+    }
+
+    #[getter]
+    fn heat_solved_by(&self) -> Option<PySolvedBy> {
+        self.inner.heat_solved_by.map(Into::into)
+    }
+
+    fn differences(&self, py: Python<'_>, other: &Self) -> PyResult<PyDifferences> {
+        let differences = py.detach(|| self.inner.differences(&other.inner));
+        differences.map(Into::into).ok_or_else(|| value_err("the solutions are of different scenes or meshes"))
+    }
+
     fn resistance_ohm(&self, port: usize) -> PyResult<f64> {
         Ok(self.inner.resistance_ohm(self.port_id(port)?))
     }
@@ -440,20 +534,34 @@ impl PySolution25d {
     }
 }
 
-/// A mesh with its factorised matrices.
+/// A mesh with what it takes to solve its matrices.
 #[pyclass(name = "SceneSolver25d", module = "em_lab.electrothermal_25d", frozen)]
 pub struct PySceneSolver25d {
     inner: Mutex<SceneSolver25d>,
+    method: MethodChoice,
     mesh: Py<PyDiscreteScene25d>,
 }
 
 #[pymethods]
 impl PySceneSolver25d {
     #[new]
-    fn new(py: Python<'_>, mesh: Py<PyDiscreteScene25d>) -> Self {
+    #[pyo3(signature = (mesh, method = None, *, multigrid_from = None))]
+    fn new(py: Python<'_>, mesh: Py<PyDiscreteScene25d>, method: Option<&str>, multigrid_from: Option<usize>) -> PyResult<Self> {
+        let multigrid_from = multigrid_from.unwrap_or(MethodChoice::default().multigrid_from);
+        let method = MethodChoice { always: method_from_py(method)?, multigrid_from };
         let discrete = mesh.get().inner.clone();
-        let inner = py.detach(|| SceneSolver25d::new((*discrete).clone()));
-        Self { inner: Mutex::new(inner), mesh }
+        let inner = py.detach(|| SceneSolver25d::new((*discrete).clone()).with_method(method));
+        Ok(Self { inner: Mutex::new(inner), method, mesh })
+    }
+
+    #[getter]
+    fn method(&self) -> Option<&'static str> {
+        method_to_py(self.method)
+    }
+
+    #[getter]
+    fn multigrid_from(&self) -> usize {
+        self.method.multigrid_from
     }
 
     #[getter]
@@ -479,6 +587,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyHottest>()?;
     m.add_class::<PyTemperatureMap>()?;
     m.add_class::<PyTemperatures>()?;
+    m.add_class::<PySolvedBy>()?;
+    m.add_class::<PyDifferences>()?;
     m.add_class::<PySolution25d>()?;
     m.add_class::<PySceneSolver25d>()
 }

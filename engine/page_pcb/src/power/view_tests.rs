@@ -424,3 +424,66 @@ fn gpu_power_shows_the_mesh_before_the_result() {
     open(&mut h, "Mesh");
     assert!(shows(&h, "In narrow copper"));
 }
+
+/// Automatic by default: it says what it will use before the result, what it used after it, and why. Each can be chosen.
+#[test]
+fn gpu_power_can_be_solved_in_each_way() {
+    use board_power::Method;
+
+    let mut h = window(Task::Path);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("known once something is put").is_some());
+    click_pin(&mut h, "+3.3V", "L2.2");
+    click_pin(&mut h, "+3.3V", "EXT1.2");
+    let methods = |h: &Window<'_>| {
+        let (title, both) = h.state().solved_by().unwrap();
+        (title, both.map(|by| by.unwrap().method))
+    };
+    while h.state().solved_by().is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    h.run_steps(2);
+    let (title, expected) = methods(&h);
+    assert_eq!(title, "For the next result");
+    assert!(h.query_by_label(title).is_some());
+    calculate(&mut h);
+    assert_eq!(methods(&h), ("Used for this result", expected));
+    assert!(h.get_all_by_label_contains("100,000").count() >= 2);
+    let hottest = |h: &Window<'_>| {
+        let results = &h.state().power.solved.as_ref().unwrap().results;
+        results.heat.as_ref().unwrap().hottest.celsius
+    };
+    let automatic = hottest(&h);
+
+    let pick = |h: &mut Window<'_>, name: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Method").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, name).click();
+        h.run_steps(3);
+    };
+    for method in Method::ALL {
+        pick(&mut h, method.label());
+        // It is only outdated if something would be solved in another way
+        let (_, before) = methods(&h);
+        assert_eq!(before, [method; 2]);
+        calculate(&mut h);
+        assert_eq!(methods(&h), ("Used for this result", [method; 2]));
+        assert!(h.get_all_by_label_contains("chosen by hand").count() >= 2);
+        assert!((hottest(&h) - automatic).abs() < 1e-4, "{} and {automatic}", hottest(&h));
+    }
+    assert!(h.query_by_label("Outdated").is_none());
+
+    // All sizes are above 0, so the last result still holds
+    pick(&mut h, "Automatic");
+    h.state_mut().power.settings.method.multigrid_from = 0;
+    h.run_steps(2);
+    assert_eq!(methods(&h), ("Used for this result", [Method::Multigrid; 2]));
+    assert!(h.query_by_label_contains("chosen by hand").is_none() && h.query_all_by_label_contains("at least 0").count() >= 2);
+    h.state_mut().power.settings.method.multigrid_from = 10_000_000;
+    h.run_steps(2);
+    assert!(h.query_by_label("Outdated").is_some());
+    assert_eq!(methods(&h), ("For the next result", [Method::Direct; 2]));
+    open(&mut h, "Results");
+    assert!(h.get_all_by_label_contains("chosen by hand").count() >= 2, "what the result was solved by");
+}

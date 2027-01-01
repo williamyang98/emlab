@@ -110,7 +110,7 @@ impl Group {
     }
 
     pub(crate) fn cases(self) -> Vec<Case> {
-        let case = |simulation: Simulation| Case { board: simulation.board, loads: vec![simulation.load] };
+        let case = |simulation: Simulation| Case { board: simulation.board, loads: vec![simulation.load], compares_methods: false };
         self.simulations().into_iter().map(case).collect()
     }
 

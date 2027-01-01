@@ -20,7 +20,7 @@ use crate::{
     ipc_2152::{FR4_W_MK, POLYIMIDE_W_MK, THICKNESS},
 };
 
-const ONE_OZ: f64 = 0.035;
+pub(crate) const ONE_OZ: f64 = 0.035;
 const TO_AIR_W_M2K: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,7 +52,7 @@ impl Reference {
 }
 
 /// Of FR-4, with a trace of 1 oz along the middle of its top.
-fn board(size: [f64; 2], thickness: f64, length: f64, width: f64, planes: Vec<Plane>) -> TraceBoard {
+pub(crate) fn board(size: [f64; 2], thickness: f64, length: f64, width: f64, planes: Vec<Plane>) -> TraceBoard {
     TraceBoard {
         size,
         thickness,
@@ -72,7 +72,7 @@ fn board(size: [f64; 2], thickness: f64, length: f64, width: f64, planes: Vec<Pl
     }
 }
 
-fn still_air(amps: f64) -> Load {
+pub(crate) fn still_air(amps: f64) -> Load {
     Load { amps, to_air_w_m2k: TO_AIR_W_M2K }
 }
 
@@ -111,7 +111,7 @@ mod ipc {
 
     pub(super) fn cases() -> Vec<Case> {
         let boards = std::iter::once(None).chain(DISTANCES_MIL.map(Some)).flat_map(boards);
-        boards.map(|board| Case { board, loads: vec![still_air(AMPS)] }).collect()
+        boards.map(|board| Case { board, loads: vec![still_air(AMPS)], compares_methods: false }).collect()
     }
 
     pub(super) fn report(rises: &[Vec<Rise>]) -> Report {
@@ -175,6 +175,7 @@ mod adam {
         let case = |simulation: Simulation| Case {
             board: board(SIZE, THICKNESS, LENGTH, simulation.width, simulation.planes),
             loads: vec![still_air(simulation.amps)],
+            compares_methods: false,
         };
         simulations().into_iter().map(case).collect()
     }
@@ -255,7 +256,7 @@ mod sandwich {
                     cells: [CELL, CELL],
                     ..board(SIZE, THICKNESS, SIZE[0], width, planes.to_vec())
                 };
-                Case { board, loads: vec![still_air(amps(width, distance))] }
+                Case { board, loads: vec![still_air(amps(width, distance))], compares_methods: false }
             })
         };
         DISTANCES.into_iter().flat_map(of).collect()

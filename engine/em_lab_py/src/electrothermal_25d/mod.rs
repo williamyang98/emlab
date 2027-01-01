@@ -16,7 +16,10 @@ use pyo3::{
 
 pub(crate) use mesh::{HasSheets, PyBridgedGap, PyHeatSheet, PyMesher25d, PySheetMap, sheet_maps};
 pub(crate) use scene::PyContinuousScene25d;
-pub(crate) use solve::{PyDrive, PyHottest, PyOperatingPoint, PySolution25d, PyStretch, PyTemperatureMap};
+pub(crate) use solve::{
+    PyDrive, PyHottest, PyOperatingPoint, PySolution25d, PySolvedBy, PyStretch, PyTemperatureMap, method_from_py, method_repr,
+    method_to_py,
+};
 
 use crate::value_err;
 
@@ -25,7 +28,7 @@ type Point = (f64, f64);
 
 fn to_py(err: ElectrothermalError) -> PyErr {
     match err {
-        ElectrothermalError::Factorisation(_) => PyRuntimeError::new_err(err.to_string()),
+        ElectrothermalError::Unsolved(_) => PyRuntimeError::new_err(err.to_string()),
         other => value_err(other.to_string()),
     }
 }

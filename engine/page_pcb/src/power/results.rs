@@ -10,7 +10,7 @@ use visualiser_ui::{
     ui,
 };
 
-use super::{End, SolvedPower, load_tone, milli, outcome::{Picked, ResultTab, percent}};
+use super::{End, SolvedPower, load_tone, milli, outcome::{Picked, ResultTab, percent}, solver_panel::text_of};
 use crate::{
     BOARD_MIN_WIDTH, PcbImportPage, Tool, ToolTab,
     table::{Title, table},
@@ -271,8 +271,10 @@ fn solver_ui(ui: &mut egui::Ui, solved: &SolvedPower) {
             ("Nodes", nodes.to_string()),
             ("Resistors", resistors.to_string()),
         ];
+        rows.extend(solved.results.current_solved_by.map(|by| ("Current solved by", text_of(by))));
         if let Some((heat, config)) = solved.results.heat.as_ref().zip(solved.config.heat.as_ref()) {
             rows.push(("Cells for heat", format!("{:.2} mm", 1e3 * config.cell_m)));
+            rows.extend(solved.results.heat_solved_by.map(|by| ("Heat solved by", text_of(by))));
             rows.push(("Solved again", format!("{} ×, as the copper is warmer", heat.rounds)));
         }
         rows.push(("In narrow copper", format!("{:.0} % of the power", 100.0 * solved.narrow_share)));

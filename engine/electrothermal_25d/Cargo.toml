@@ -6,6 +6,7 @@ description = "Direct current and heat in stacked thin layers of copper that via
 
 [dependencies]
 faer = { workspace = true }
+multigrid = { path = "../multigrid" }
 planar_shapes = { path = "../planar_shapes" }
 scope = { path = "../scope" }
 serde = { workspace = true }

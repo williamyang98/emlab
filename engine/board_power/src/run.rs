@@ -1,6 +1,6 @@
 //! The whole analysis, and what its solution means for the board.
 
-use electrothermal_25d::{BarrelId, Contact, LayerId, Material25d, SceneSolver25d, SideState, Solution25d, Temperatures};
+use electrothermal_25d::{BarrelId, Contact, LayerId, Material25d, SideState, Solution25d, Temperatures};
 use pcb_import::PcbBoard;
 
 use crate::{
@@ -16,13 +16,13 @@ fn ipc_2221_a(section_m2: f64, rise_k: f64) -> f64 {
 
 /// Solves the current in all copper that the ports connect to, and the temperature of the whole board.
 ///
-/// It is the same as making the [`BoardScene`], meshing it with [`PowerConfig::mesher`], solving that, and giving the
-/// solution to [`PowerResults::new`].
+/// It is the same as making the [`BoardScene`], meshing it with [`PowerConfig::mesher`], solving that with
+/// [`PowerConfig::solver`], and giving the solution to [`PowerResults::new`].
 pub fn analyze(board: &PcbBoard, config: &PowerConfig) -> Result<PowerResults, PowerError> {
     scope::scope!("board_power::analyze");
     let scene = BoardScene::new(board, config)?;
     let mesh = config.mesher().mesh(&scene.scene)?;
-    let solution = SceneSolver25d::new(mesh).solve(&scene.point)?;
+    let solution = config.solver(mesh).solve(&scene.point)?;
     Ok(PowerResults::new(config, &scene, solution))
 }
 
@@ -38,6 +38,7 @@ impl PowerResults {
         let parts = config.parts.iter().zip(&solution.resistor_current_a).map(part).collect();
         let vias = vias(config, scene, &solution);
         let vias_w = vias.iter().map(|via| via.power_w).sum();
+        let (current_solved_by, heat_solved_by) = (solution.current_solved_by, solution.heat_solved_by);
         let layers = solution.sheets.into_iter().map(|sheet| scene.layer_map(sheet)).collect();
 
         let is_runaway = solution.temperatures.as_ref().is_some_and(|temperatures| !temperatures.is_settled);
@@ -55,7 +56,19 @@ impl PowerResults {
         let of_vias = vias.first().map(|via| via.limit_a / via.current_a);
         let headroom = of_vias.into_iter().chain(of_temperature).filter(|h| h.is_finite()).reduce(f64::min);
         let headroom = if is_runaway { None } else { headroom };
-        Self { ports, vias, parts, copper_w: solution.sheets_w, vias_w, layers, heat, problems, headroom }
+        Self {
+            ports,
+            vias,
+            parts,
+            copper_w: solution.sheets_w,
+            vias_w,
+            layers,
+            heat,
+            problems,
+            headroom,
+            current_solved_by,
+            heat_solved_by,
+        }
     }
 }
 

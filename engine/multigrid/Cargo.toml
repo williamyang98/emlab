@@ -1,0 +1,11 @@
+[package]
+name = "multigrid"
+version = "0.1.0"
+edition = "2024"
+description = "Solves large networks of conductances by multigrid, in little memory and on several threads"
+
+[dependencies]
+faer = { workspace = true }
+rayon = { workspace = true }
+scope = { path = "../scope" }
+sparse_cholesky = { path = "../sparse_cholesky" }

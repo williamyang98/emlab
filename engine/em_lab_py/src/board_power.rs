@@ -9,13 +9,14 @@ use board_power::{
     BoardScene, CopperUse, Feed, HeatConfig, HeatResults, HeatSource, Limits, PartResult, PinResult, Place, Port, PortResult,
     PowerBalance, PowerConfig, PowerError, PowerMesh, PowerResults, Problem, SeriesPart, SheetMap, SideResult, ViaResult,
 };
-use electrothermal_25d::{Grid, SceneSolver25d, Solution25d};
+use electrothermal_25d::{Grid, Solution25d};
 use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
 
 use crate::{
     electrothermal_25d::{
         HasSheets, PyBridgedGap, PyContinuousScene25d, PyDrive, PyHeatSheet, PyHottest, PyMesher25d, PyOperatingPoint,
-        PySheetMap, PySolution25d, PyStretch, PyTemperatureMap, checked, sheet_maps,
+        PySheetMap, PySolution25d, PySolvedBy, PyStretch, PyTemperatureMap, checked, method_from_py, method_repr, method_to_py,
+        sheet_maps,
     },
     fields::{class_repr, float_repr, set_fields},
     pcb_import::PyPcbBoard,
@@ -26,7 +27,7 @@ type Point = (f64, f64);
 
 fn to_py(err: PowerError) -> PyErr {
     match err {
-        PowerError::Solver(electrothermal_25d::ElectrothermalError::Factorisation(_)) => PyRuntimeError::new_err(err.to_string()),
+        PowerError::Solver(electrothermal_25d::ElectrothermalError::Unsolved(_)) => PyRuntimeError::new_err(err.to_string()),
         other => value_err(other.to_string()),
     }
 }
@@ -427,6 +428,8 @@ impl PyPowerConfig {
                 "plating_m" => inner.plating_m = value.extract()?,
                 "heat" => inner.heat = value.extract::<Option<PyHeatConfig>>()?.map(|heat| heat.inner),
                 "limits" => inner.limits = value.extract::<PyLimits>()?.inner,
+                "method" => inner.method.always = method_from_py(value.extract::<Option<String>>()?.as_deref())?,
+                "multigrid_from" => inner.method.multigrid_from = value.extract()?,
                 _ => return Ok(false),
             }
             Ok(true)
@@ -485,6 +488,16 @@ impl PyPowerConfig {
         PyLimits { inner: self.inner.limits.clone() }
     }
 
+    #[getter]
+    fn method(&self) -> Option<&'static str> {
+        method_to_py(self.inner.method)
+    }
+
+    #[getter]
+    fn multigrid_from(&self) -> usize {
+        self.inner.method.multigrid_from
+    }
+
     fn __repr__(&self) -> String {
         let list = |items: Vec<String>| format!("[{}]", items.join(", "));
         class_repr(
@@ -496,6 +509,8 @@ impl PyPowerConfig {
                 ("plating_m", float_repr(self.inner.plating_m)),
                 ("heat", self.heat().map_or_else(|| "None".to_owned(), |heat| heat.__repr__())),
                 ("limits", self.limits().__repr__()),
+                ("method", method_repr(self.inner.method)),
+                ("multigrid_from", self.inner.method.multigrid_from.to_string()),
             ],
         )
     }
@@ -956,6 +971,16 @@ impl PyPowerResults {
     }
 
     #[getter]
+    fn current_solved_by(&self) -> Option<PySolvedBy> {
+        self.inner.current_solved_by.map(Into::into)
+    }
+
+    #[getter]
+    fn heat_solved_by(&self) -> Option<PySolvedBy> {
+        self.inner.heat_solved_by.map(Into::into)
+    }
+
+    #[getter]
     fn network_size(&self) -> (usize, usize) {
         self.inner.network_size().into()
     }
@@ -1022,6 +1047,16 @@ impl PyPowerMesh {
     #[getter]
     fn heat(&self, py: Python<'_>) -> Option<Vec<Py<PyHeatSheet>>> {
         self.heat.as_ref().map(|heat| heat.iter().map(|sheet| sheet.clone_ref(py)).collect())
+    }
+
+    #[getter]
+    fn current_unknowns(&self) -> Option<usize> {
+        self.inner.unknowns.current
+    }
+
+    #[getter]
+    fn heat_unknowns(&self) -> Option<usize> {
+        self.inner.unknowns.heat
     }
 
     #[getter]
@@ -1110,7 +1145,7 @@ fn solve(
 ) -> PyResult<PyPowerResults> {
     let (scene, mesher) = prepared(py, board, config, scene, mesher)?;
     let solve = || {
-        let solution = SceneSolver25d::new(mesher.mesh(&scene.scene)?).solve(&scene.point)?;
+        let solution = config.inner.solver(mesher.mesh(&scene.scene)?).solve(&scene.point)?;
         Ok::<_, PowerError>(PowerResults::new(&config.inner, &scene, solution))
     };
     PyPowerResults::new(py, config.inner.clone(), py.detach(solve).map_err(to_py)?)

@@ -44,7 +44,7 @@ impl DrivenPort {
 /// The voltage of each unknown of the mesh, NaN where nothing is driven, and the current of each port.
 pub(crate) fn solve(
     mesh: &Mesh,
-    solver: &Solver,
+    solver: &mut Solver,
     ports: &[DrivenPort],
     name: impl Fn(PortId) -> String,
 ) -> Result<(Vec<f64>, Vec<f64>), ElectrothermalError> {
@@ -76,7 +76,8 @@ pub(crate) fn solve(
     for ((port, _), sources) in held.iter().zip(&mut sources[1..]) {
         port.ends().for_each(|(unknown, sign)| sources[unknown as usize] += sign);
     }
-    let solved = solver.solve(&sources);
+    let solved = solver.solve(&sources)?;
+    let piece = |unknown: u32| pieces[&solver.piece_of(unknown)];
 
     // Pieces that a voltage ties together, where the last one is 0 V outside of all copper
     let outside = pieces.len();

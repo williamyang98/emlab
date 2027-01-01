@@ -52,14 +52,31 @@ impl Cholesky {
         Self::numeric(self.symbolic.clone(), matrix)
     }
 
+    /// The same in place of this one, in its memory. If it fails, this one can't be used any more.
+    pub fn set_matrix(&mut self, matrix: &SparseColMat<usize, f64>) -> Result<(), String> {
+        let values = std::mem::take(&mut self.values);
+        *self = Self::numeric_in(self.symbolic.clone(), matrix, values)?;
+        Ok(())
+    }
+
     /// How many entries the factor has.
     pub fn entries(&self) -> usize {
         self.values.len()
     }
 
     fn numeric(symbolic: Arc<SymbolicCholesky<usize>>, matrix: &SparseColMat<usize, f64>) -> Result<Self, String> {
+        Self::numeric_in(symbolic, matrix, Vec::new())
+    }
+
+    /// `values` is the memory to use.
+    fn numeric_in(
+        symbolic: Arc<SymbolicCholesky<usize>>,
+        matrix: &SparseColMat<usize, f64>,
+        mut values: Vec<f64>,
+    ) -> Result<Self, String> {
         scope::scope!("sp_cholesky_numeric");
-        let mut values = vec![0.0; symbolic.len_val()];
+        values.clear();
+        values.resize(symbolic.len_val(), 0.0);
         let mut memory = MemBuffer::new(symbolic.factorize_numeric_llt_scratch::<f64>(Par::Seq, Default::default()));
         symbolic
             .factorize_numeric_llt(

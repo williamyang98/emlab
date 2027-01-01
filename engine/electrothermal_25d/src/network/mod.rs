@@ -5,7 +5,8 @@
 //! Network ──► Mesh ──► Solver ──► the potential of each unknown
 //! ```
 //!
-//! It knows no materials and no scenes. The matrix is factorised, so that other sources take little time.
+//! It knows no materials and no scenes. The matrix of a small mesh is factorised, and that of a large one is solved by
+//! [`multigrid`], which needs far less memory.
 
 mod mesh;
 mod solve;
@@ -14,7 +15,7 @@ use planar_shapes::PlanarShape;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use mesh::{LinkPlace, Mesh, Sets};
-pub(crate) use solve::{SolveError, Solver};
+pub(crate) use solve::{Order, SolveError, Solver, count_unknowns};
 
 /// Nodes in a uniform grid, which all sheets share. Each stands for the square of one cell around it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

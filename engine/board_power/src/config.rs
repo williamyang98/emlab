@@ -1,6 +1,6 @@
 //! What is put on the board, how it is cooled, and what it may reach.
 
-use electrothermal_25d::{Drive, Material25d, Mesher25d};
+use electrothermal_25d::{DiscreteScene25d, Drive, Material25d, Mesher25d, MethodChoice, SceneSolver25d};
 use serde::{Deserialize, Serialize};
 
 use crate::{Port, PowerError};
@@ -113,6 +113,8 @@ pub struct PowerConfig {
     /// `None` leaves out the temperature. All copper is then at 20 °C.
     pub heat: Option<HeatConfig>,
     pub limits: Limits,
+    /// How the equations are solved, with the same results.
+    pub method: MethodChoice,
 }
 
 impl Default for PowerConfig {
@@ -124,6 +126,7 @@ impl Default for PowerConfig {
             plating_m: 20e-6,
             heat: Some(HeatConfig::default()),
             limits: Limits::default(),
+            method: MethodChoice::default(),
         }
     }
 }
@@ -138,6 +141,11 @@ impl PowerConfig {
     /// Makes the cells that this asks for.
     pub fn mesher(&self) -> Mesher25d {
         Mesher25d { current_cell_m: self.cell_m, heat_cell_m: self.heat.as_ref().map(|heat| heat.cell_m) }
+    }
+
+    /// Solves a mesh with the method that this asks for.
+    pub fn solver(&self, mesh: DiscreteScene25d) -> SceneSolver25d {
+        SceneSolver25d::new(mesh).with_method(self.method)
     }
 
     pub fn validate(&self) -> Result<(), PowerError> {

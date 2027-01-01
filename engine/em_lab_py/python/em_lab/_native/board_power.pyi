@@ -12,9 +12,11 @@ from .electrothermal_25d import (
     HeatSheet,
     Hottest,
     Mesher25d,
+    Method,
     OperatingPoint,
     SheetMap,
     Solution25d,
+    SolvedBy,
     Stretch,
     TemperatureMap,
 )
@@ -191,6 +193,8 @@ class PowerConfig:
         plating_m: float = 20e-6,
         heat: HeatConfig | None = ...,
         limits: Limits = ...,
+        method: Method | None = None,
+        multigrid_from: int = 100_000,
     ) -> PowerConfig: ...
     @staticmethod
     def inject(
@@ -202,6 +206,8 @@ class PowerConfig:
         plating_m: float = 20e-6,
         heat: HeatConfig | None = ...,
         limits: Limits = ...,
+        method: Method | None = None,
+        multigrid_from: int = 100_000,
     ) -> PowerConfig:
         """`amps` that go into the board at one place and out at another, for the resistance between them."""
     def replace(
@@ -213,6 +219,8 @@ class PowerConfig:
         plating_m: float = ...,
         heat: HeatConfig | None = ...,
         limits: Limits = ...,
+        method: Method | None = ...,
+        multigrid_from: int = ...,
     ) -> PowerConfig:
         """A copy with the given fields changed."""
     @property
@@ -231,6 +239,12 @@ class PowerConfig:
         """`None` leaves out the temperature. All copper is then at 20 °C."""
     @property
     def limits(self) -> Limits: ...
+    @property
+    def method(self) -> Method | None:
+        """How the equations are solved, with the same results. `None` goes by how many there are, as `SceneSolver25d` does."""
+    @property
+    def multigrid_from(self) -> int:
+        """Without a `method`, this many unknowns or more are solved by multigrid."""
     def __eq__(self, other: object, /) -> bool: ...
 
 
@@ -489,6 +503,12 @@ class PowerResults:
         as all copper is taken to be as warm as the hottest. The temperature only counts if neither a load nor another part heats
         the board by itself."""
     @property
+    def current_solved_by(self) -> SolvedBy | None:
+        """`None` if no current was solved."""
+    @property
+    def heat_solved_by(self) -> SolvedBy | None:
+        """`None` without `heat`."""
+    @property
     def network_size(self) -> tuple[int, int]:
         """How many nodes there are, and how many resistors between them on the layers."""
     def resistance_ohm(self, port: int = 0) -> float:
@@ -518,6 +538,12 @@ class PowerMesh:
         """How many nodes there are, and how many resistors between them on the layers."""
     @property
     def heat_network_size(self) -> tuple[int, int] | None: ...
+    @property
+    def current_unknowns(self) -> int | None:
+        """How many voltages a solver would have to find, which is what `PowerConfig.multigrid_from` is compared with."""
+    @property
+    def heat_unknowns(self) -> int | None:
+        """The same for the temperatures."""
 
 
 def build(board: PcbBoard, config: PowerConfig) -> BoardScene:

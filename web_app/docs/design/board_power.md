@@ -32,7 +32,7 @@ resistance. Set `heats_board` of a load to turn its power into heat at its pads.
 | `problems` | The limits that are broken: temperature, current of a via, voltage drop, or a board that heats up without end |
 | `headroom` | How many times larger the currents could be before the first limit |
 
-The supply of the [Olimex board](#how-close-it-is) takes about 3 s and 0.9 GB. A board of 100 × 80 mm with four layers takes 10 s and 2.8 GB.
+The supply of the [Olimex board](#how-close-it-is) takes about 2 s. A board of 100 × 80 mm with four full layers takes 8 s and 1.8 GB.
 
 ## Ports
 
@@ -65,7 +65,7 @@ Two supplies on one rail are refused, as their own resistance would decide how t
 ```rust
 let board_scene = BoardScene::new(&board, &config)?;       // board, pins and nets become shapes, ports and barrels
 let mesh = config.mesher().mesh(&board_scene.scene)?;      // the two networks, for current and for heat
-let mut solver = SceneSolver25d::new(mesh);
+let mut solver = config.solver(mesh);                      // by a factorisation or by multigrid
 let solution = solver.solve(&board_scene.point)?;          // voltages, currents and temperatures
 let results = PowerResults::new(&config, &board_scene, solution); // limits of vias, problems, headroom
 ```
@@ -139,6 +139,12 @@ Beside them is whether the numbers can be trusted. What the supplies give has to
 heat has to be what goes to the air (`PowerResults::balance`). The solver stops when it is close enough, so a little is missing, but more than that
 means that the result is wrong.
 
+**The Solver panel** beside the board chooses [how the equations are solved](#the-current). It is automatic, and says for the current and for the
+heat which method the next result will use and why, such as `120,994 unknowns, at least 100,000`. After Calculate, it says what was used.
+The size to switch at can be changed, or one method chosen for both. A result is only outdated if something would be solved in another way.
+
+To know the size, the page splits the board into cells while the panel is open. `PowerMesh::unknowns` has it.
+
 **The Profiler tab** opens at the last run, and shows how long each step of it took.
 
 ## The mesh
@@ -201,8 +207,44 @@ of a port are one node too.
 **A voltage between two places** isn't a fixed value of a node. So the network is solved once for all currents that are given, and once for 1 A
 through each port with a voltage. A small dense system then finds how much of each there is.
 
-**The matrix is solved directly**, with a sparse Cholesky factorisation. Iterating with multigrid took about as long, and
-only needs less memory on far larger boards.
+**The solver can be swapped.** A scene becomes one mesh, and a mesh has one set of equations. Only the last step, to solve
+them, is there twice:
+
+```text
+ContinuousScene25d ──► DiscreteScene25d ──┬─► Method::Direct ─────┬─► Solution25d
+                                          └─► Method::Multigrid ──┘
+```
+
+- **Choose it** with `SceneSolver25d::with_method`, or with `PowerConfig::method` for a board. Python has the same as `method`. It applies to the current
+  and to the heat.
+- **Without a choice it is automatic**, and each of the two networks goes by its own size: `Method::Multigrid` from
+  `MethodChoice::multigrid_from` unknowns on, and `Method::Direct` below. That is 100,000 unless you set it. At that
+  size both take about as long on one thread, such as in a browser, and multigrid takes half as long on 8.
+- **The result says what was used and why**, in `current_solved_by` and `heat_solved_by`. `DiscreteScene25d::unknowns` tells the sizes
+  beforehand. On the page, both are in the Solver panel.
+- **To compare them**, solve one mesh with each. `Solution25d::differences` then has the largest difference in voltage, current and
+  temperature in any place. It needs the same mesh, as other cells are another approximation.
+
+A scenario on the Tests page does that for three boards, and the solver's own tests do it for smaller ones, see [Direct or
+multigrid](../validation/power#direct-or-multigrid). Another way to solve them, such as on the GPU, would be one more `Method`.
+
+**Multigrid is for large boards.** A factorisation, which is the direct method, is exact, and
+then quick for other currents. But its factor grows faster than the board, and every round with warmer copper needs a new one. For
+a board of 100 × 80 mm with four layers, 1.4 million unknowns for the heat and 2.4 million for the current:
+
+| | Factorisation | Multigrid |
+| --- | ---: | ---: |
+| All rounds, on 8 threads | 24 s, as it only uses one | 8 s |
+| On one thread, as in the browser | 24 s | 19 s |
+| Largest memory | 5.5 GB | 1.8 GB |
+
+Multigrid corrects a guess in 30 to 40 steps, until it is within about $10^{-8}$. How many it takes hardly depends on the size of the board. In each
+step, smaller networks that stand for the large one find the part of the error that reaches all over the board. They come from
+the matrix alone, so vias and gaps need nothing special. Later rounds start from the last one, and keep the smaller networks. `engine/multigrid` says how it works.
+
+- **They are in single precision**, as they only say how to correct. How far off the result is comes from the matrix in double precision.
+- **All solves share the threads of the computer.** 8 threads are about 3 times as fast as one, as they wait for the memory.
+- **Not on the GPU so far.** It would make the steps faster, but the browser and CI need a CPU version anyway.
 
 ## The heat
 

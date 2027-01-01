@@ -82,6 +82,7 @@ impl Chart {
         let case = |&width_mil: &f64| Case {
             board: TraceBoard { place: self.place(), ..test_board(width_mil, self.copper_mil()) },
             loads: CHART_RISES_K.map(|rise_k| still_air(self.amps(rise_k, width_mil))).to_vec(),
+            compares_methods: false,
         };
         self.widths_mil().iter().map(case).collect()
     }
@@ -202,7 +203,7 @@ pub(crate) fn board_cases() -> Vec<Case> {
             let board = board.clone();
             move |other| TraceBoard { thickness: other.thickness, laminate_w_mk: FR4_W_MK, ..board.clone() }
         });
-        std::iter::once(board).chain(others).map(move |board| Case { board, loads: loads.clone() })
+        std::iter::once(board).chain(others).map(move |board| Case { board, loads: loads.clone(), compares_methods: false })
     };
     OTHER_WIDTHS_MIL.into_iter().flat_map(of_width).collect()
 }

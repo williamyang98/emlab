@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BarrelId, LayerId, NetId, PortId, ResistorId, Side, network::Grid};
+use crate::{BarrelId, LayerId, NetId, PortId, ResistorId, Side, SolvedBy, network::Grid};
 
 /// What the nodes of a pad or a barrel are joined by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,9 +326,68 @@ pub struct Solution25d {
     pub sheets_w: f64,
     /// `None` without [`OperatingPoint::cooling`](crate::OperatingPoint::cooling).
     pub temperatures: Option<Temperatures>,
+    /// `None` if no current was solved.
+    pub current_solved_by: Option<SolvedBy>,
+    /// `None` without [`Self::temperatures`].
+    pub heat_solved_by: Option<SolvedBy>,
+}
+
+/// The largest differences between two solutions of the same mesh, in any place.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Differences {
+    pub voltage_v: f64,
+    /// In a port, a barrel, or between two cells of a sheet.
+    pub current_a: f64,
+    /// `None` without temperatures.
+    pub celsius: Option<f64>,
+}
+
+/// The largest difference between two lists, and infinite if only one has a value somewhere. `None` if they aren't as long.
+fn apart<T: Copy + Into<f64>>(a: &[T], b: &[T]) -> Option<f64> {
+    let apart = |(&a, &b): (&T, &T)| match [a.into(), b.into()] {
+        [a, b] if a.is_nan() && b.is_nan() => 0.0,
+        [a, b] if a.is_nan() || b.is_nan() => f64::INFINITY,
+        [a, b] => (a - b).abs(),
+    };
+    (a.len() == b.len()).then(|| a.iter().zip(b).map(apart).fold(0.0, f64::max))
+}
+
+/// `None` if any is.
+fn largest(mut all: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    all.try_fold(0.0, |largest: f64, one| Some(largest.max(one?)))
 }
 
 impl Solution25d {
+    /// How far this is from another solution of the same scene and mesh, such as one by another [`Method`](crate::Method).
+    /// `None` if they have other cells, ports or sheets.
+    pub fn differences(&self, other: &Self) -> Option<Differences> {
+        let of_ports = |value: fn(&PortState) -> f64| {
+            let [a, b] = [self, other].map(|of| of.ports.iter().map(value).collect::<Vec<_>>());
+            apart(&a, &b)
+        };
+        let [in_barrels, in_others] = [self, other].map(|of| {
+            let barrels = of.barrels.iter().map(|barrel| barrel.as_ref().map_or(f64::NAN, BarrelState::current_a));
+            barrels.collect::<Vec<_>>()
+        });
+        if self.sheets.len() != other.sheets.len() {
+            return None;
+        }
+        let sheets = || self.sheets.iter().zip(&other.sheets);
+        let in_sheets = sheets().flat_map(|(a, b)| a.resistors.iter().zip(&b.resistors).map(|(a, b)| apart(&a.current_a, &b.current_a)));
+        let celsius = match (&self.temperatures, &other.temperatures) {
+            (None, None) => None,
+            (Some(a), Some(b)) if a.celsius.len() == b.celsius.len() => {
+                Some(largest(a.celsius.iter().zip(&b.celsius).map(|((_, a), (_, b))| apart(a, b)))?)
+            }
+            _ => return None,
+        };
+        Some(Differences {
+            voltage_v: largest(sheets().map(|(a, b)| apart(&a.voltage_v, &b.voltage_v)).chain([of_ports(|port| port.voltage_v)]))?,
+            current_a: largest(in_sheets.chain([of_ports(|port| port.current_a), apart(&in_barrels, &in_others)]))?,
+            celsius,
+        })
+    }
+
     pub fn port(&self, id: PortId) -> &PortState {
         &self.ports[id.index()]
     }

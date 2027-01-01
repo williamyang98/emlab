@@ -1,4 +1,5 @@
-//! Validation scenarios for [`electrothermal_25d`]: how warm a trace gets, against the charts of IPC-2152 and a 3D solver.
+//! Validation scenarios for [`electrothermal_25d`]: how warm a trace gets, against the charts of IPC-2152 and a 3D solver,
+//! and whether both ways to solve the equations find the same.
 //!
 //! [`ScenarioId`] lists them, and `test_catalog` runs them with all others, for `cargo test`, `bench_scenarios` and the
 //! app. How close they are is in `web_app/docs/validation/power.md`.
@@ -10,6 +11,7 @@ mod board;
 pub mod brooks_adam;
 mod checks;
 pub mod ipc_2152;
+mod methods;
 pub mod multilayer;
 
 use job_pool::JobHandle;
@@ -30,11 +32,13 @@ pub enum ScenarioId {
     BrooksAdam(Group),
     /// Boards of four layers.
     Multilayer(Reference),
+    /// The same meshes, solved in two ways.
+    Methods,
 }
 
 impl ScenarioId {
     /// In the order to show them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Ipc2152Chart(Chart::Outer2Oz),
         Self::Ipc2152Chart(Chart::Outer3Oz),
         Self::Ipc2152Chart(Chart::Inner2Oz),
@@ -45,6 +49,7 @@ impl ScenarioId {
         Self::Multilayer(Reference::Ipc2152),
         Self::Multilayer(Reference::Adam),
         Self::Multilayer(Reference::Formula),
+        Self::Methods,
     ];
 
     /// `<namespace>/<case>`.
@@ -60,6 +65,7 @@ impl ScenarioId {
             Self::Multilayer(Reference::Ipc2152) => "four_layers/ipc_2152",
             Self::Multilayer(Reference::Adam) => "four_layers/trace_over_planes",
             Self::Multilayer(Reference::Formula) => "four_layers/trace_between_planes",
+            Self::Methods => "heat_solvers/direct_and_multigrid",
         }
     }
 
@@ -75,6 +81,7 @@ impl ScenarioId {
             Self::Multilayer(Reference::Ipc2152) => "4 layers: IPC-2152 with planes",
             Self::Multilayer(Reference::Adam) => "4 layers: trace over planes, in 3D",
             Self::Multilayer(Reference::Formula) => "4 layers: trace between planes",
+            Self::Methods => "Warm traces: direct or multigrid",
         }
     }
 
@@ -92,6 +99,7 @@ impl ScenarioId {
             Self::BrooksAdam(_) | Self::Multilayer(Reference::Adam) => ComparedWith::OtherProgram,
             // The correction for planes, which may be calculated
             Self::Multilayer(Reference::Ipc2152 | Reference::Formula) => ComparedWith::Formula,
+            Self::Methods => ComparedWith::OtherSolver,
         }
     }
 
@@ -101,6 +109,7 @@ impl ScenarioId {
             Self::Ipc2152Boards => ipc_2152::board_cases(),
             Self::BrooksAdam(group) => group.cases(),
             Self::Multilayer(reference) => reference.cases(),
+            Self::Methods => methods::cases(),
         }
     }
 
@@ -111,6 +120,7 @@ impl ScenarioId {
             Self::Ipc2152Boards => ipc_2152::board_report(rises),
             Self::BrooksAdam(group) => group.report(rises),
             Self::Multilayer(reference) => reference.report(rises),
+            Self::Methods => methods::report(rises),
         }
     }
 

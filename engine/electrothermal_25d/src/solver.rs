@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use crate::{
     BarrelState, Cooling, DiscreteScene25d, Drive, ElectricalMesh, ElectrothermalError, Hottest, JoinedBy, Material25d,
-    OperatingPoint, PortState, Resistors, SheetMap, Side, SideState, Solution25d, Stretch, Temperatures, ThermalMesh,
+    MethodChoice, OperatingPoint, PortState, Resistors, SheetMap, Side, SideState, Solution25d, Stretch, Temperatures,
+    ThermalMesh, Unknowns,
     mesher::LinkOf,
-    network::{LinkPlace, Mesh, Solver},
+    network::{LinkPlace, Mesh, Order, Solver, count_unknowns},
     ports::{self, DrivenPort, PinOfPort},
 };
 
@@ -16,9 +17,10 @@ const MAX_ROUNDS: usize = 40;
 /// Nothing survives this, so there is no use in going on (°C).
 const GIVE_UP_C: f64 = 500.0;
 
-/// A mesh with its factorised matrices, so that another operating point takes less time than the first.
+/// A mesh with what it takes to solve its matrices, so that another operating point takes less time than the first.
 pub struct SceneSolver25d {
     mesh: DiscreteScene25d,
+    method: MethodChoice,
     /// For each link of the electrical mesh.
     heated: Vec<Heated>,
     electrical: Option<Electrical>,
@@ -39,7 +41,7 @@ struct Electrical {
     solver: Solver,
     /// The unknowns of the ports that are driven.
     driven: Vec<u32>,
-    /// Whether it was last factorised with everything at 20 °C.
+    /// Whether its matrix is of everything at 20 °C.
     is_cold: bool,
 }
 
@@ -88,11 +90,55 @@ impl DiscreteScene25d {
     }
 }
 
+/// The ports that `point` has a voltage or a current for, and the unknowns at their sides in order.
+fn driven_ports(electrical: &ElectricalMesh, point: &OperatingPoint) -> (Vec<DrivenPort>, Vec<u32>) {
+    let port = |&(id, drive): &(crate::PortId, Drive)| {
+        let at = |side: Side| Some(electrical.mesh.at_post(electrical.pins.iter().position(|pin| *pin == (id, side, 0))?));
+        Some(DrivenPort { id, plus: at(Side::Plus)?, minus: at(Side::Minus), drive })
+    };
+    let ports: Vec<DrivenPort> = point.drives.iter().filter_map(port).collect();
+    let mut driven: Vec<u32> = ports.iter().flat_map(|port| [port.plus].into_iter().chain(port.minus)).collect();
+    driven.sort_unstable();
+    driven.dedup();
+    (ports, driven)
+}
+
+/// From each unknown to the air (W/K).
+fn leaks_to_air(mesh: &ThermalMesh, cooling: &Cooling) -> Vec<f64> {
+    let [to_top, to_bottom] = cooling.to_air_w_m2k;
+    mesh.mesh.exposed_m2.iter().map(|[top, bottom]| top * to_top + bottom * to_bottom).collect()
+}
+
+impl DiscreteScene25d {
+    /// How many voltages and temperatures a solver would have to find, which the automatic [`MethodChoice`] goes by. It
+    /// solves nothing. The values in `point` don't matter, only which ports have one and where the heat can leave.
+    pub fn unknowns(&self, point: &OperatingPoint) -> Unknowns {
+        scope::scope!("DiscreteScene25d::unknowns");
+        let current = self.electrical.as_ref().map(|electrical| {
+            let (_, driven) = driven_ports(electrical, point);
+            count_unknowns(&electrical.mesh, &vec![0.0; electrical.mesh.unknowns()], &driven)
+        });
+        let heat = self.thermal.as_ref().zip(point.cooling.as_ref());
+        let heat = heat.map(|(mesh, cooling)| count_unknowns(&mesh.mesh, &leaks_to_air(mesh, cooling), &[]));
+        Unknowns { current: current.filter(|&count| count > 0), heat: heat.filter(|&count| count > 0) }
+    }
+}
+
 impl SceneSolver25d {
     pub fn new(mesh: DiscreteScene25d) -> Self {
         scope::scope!("SceneSolver25d::new");
         let heated = mesh.electrical.as_ref().map_or_else(Vec::new, |electrical| heated(&mesh, electrical));
-        Self { mesh, heated, electrical: None, thermal: None }
+        Self { mesh, method: MethodChoice::default(), heated, electrical: None, thermal: None }
+    }
+
+    /// Solves with a [`Method`](crate::Method), or with what a [`MethodChoice`] leads to, which is automatic by default.
+    pub fn with_method(self, method: impl Into<MethodChoice>) -> Self {
+        Self { method: method.into(), electrical: None, thermal: None, ..self }
+    }
+
+    /// What was chosen. [`Solution25d::current_solved_by`] and [`Solution25d::heat_solved_by`] have what was used.
+    pub fn method(&self) -> MethodChoice {
+        self.method
     }
 
     pub fn mesh(&self) -> &DiscreteScene25d {
@@ -142,14 +188,7 @@ impl SceneSolver25d {
     fn flow(&mut self, point: &OperatingPoint, rises: Option<(f64, &[f64])>) -> Result<Option<Flow>, ElectrothermalError> {
         let Some(electrical) = &self.mesh.electrical else { return Ok(None) };
         let mesh = &electrical.mesh;
-        let port = |&(id, drive): &(crate::PortId, Drive)| {
-            let at = |side: Side| Some(mesh.at_post(electrical.pins.iter().position(|pin| *pin == (id, side, 0))?));
-            Some(DrivenPort { id, plus: at(Side::Plus)?, minus: at(Side::Minus), drive })
-        };
-        let ports: Vec<DrivenPort> = point.drives.iter().filter_map(port).collect();
-        let mut driven: Vec<u32> = ports.iter().flat_map(|port| [port.plus].into_iter().chain(port.minus)).collect();
-        driven.sort_unstable();
-        driven.dedup();
+        let (ports, driven) = driven_ports(electrical, point);
 
         let mut conductances: Vec<f64> = mesh.links.iter().map(|link| link.conductance).collect();
         if let Some((ambient_c, rises)) = rises {
@@ -169,12 +208,13 @@ impl SceneSolver25d {
                 }
             }
             last => {
-                let solver = Solver::new(mesh, &conductances, vec![0.0; mesh.unknowns()], &driven, None)?;
+                let solver = Solver::new(mesh, &conductances, vec![0.0; mesh.unknowns()], &driven, Order::MinimumDegree, self.method)?;
                 *last = Some(Electrical { solver, driven, is_cold });
             }
         }
-        let Some(Electrical { solver, .. }) = &self.electrical else { return Ok(None) };
-        let name = |id: crate::PortId| self.mesh.scene.ports()[id.index()].name.clone();
+        let Some(Electrical { solver, .. }) = &mut self.electrical else { return Ok(None) };
+        let scene = &self.mesh.scene;
+        let name = |id: crate::PortId| scene.ports()[id.index()].name.clone();
         let (voltages, port_a) = ports::solve(mesh, solver, &ports, name)?;
         Ok(Some(Flow { voltages, conductances, port_a }))
     }
@@ -189,8 +229,7 @@ impl SceneSolver25d {
         let Some(mesh) = &self.mesh.thermal else { return Err(ElectrothermalError::InvalidPoint("there is no mesh".into())) };
         if self.thermal.as_ref().is_none_or(|last| last.to_air_w_m2k != to_air) {
             let conductances: Vec<f64> = mesh.mesh.links.iter().map(|link| link.conductance).collect();
-            let leaks = mesh.mesh.exposed_m2.iter().map(|[top, bottom]| top * to_air[0] + bottom * to_air[1]).collect();
-            let solver = Solver::new(&mesh.mesh, &conductances, leaks, &[], Some(&mesh.mesh.order_by_place()))?;
+            let solver = Solver::new(&mesh.mesh, &conductances, leaks_to_air(mesh, cooling), &[], Order::ByPlace, self.method)?;
             self.thermal = Some(Thermal { solver, to_air_w_m2k: to_air });
         }
         let mut given = vec![0.0; mesh.mesh.unknowns()];
@@ -205,8 +244,8 @@ impl SceneSolver25d {
             if let (Some(flow), Some(electrical), Some(mesh)) = (&flow, &self.mesh.electrical, &self.mesh.thermal) {
                 add_losses(&mut sources, flow, electrical, mesh, &self.heated);
             }
-            let Some(thermal) = &self.thermal else { unreachable!("made above") };
-            let next = thermal.solver.solve(&[sources]).remove(0);
+            let Some(thermal) = &mut self.thermal else { unreachable!("made above") };
+            let next = thermal.solver.solve(&[sources])?.remove(0);
             let change = next.iter().zip(&rises).map(|(a, b)| (a - b).abs()).filter(|c| c.is_finite()).fold(0.0, f64::max);
             rises = next;
             if change < SETTLED_K || flow.is_none() {
@@ -233,6 +272,8 @@ impl SceneSolver25d {
             sheets: Vec::new(),
             sheets_w: 0.0,
             temperatures: None,
+            current_solved_by: flow.and(self.electrical.as_ref()).and_then(|electrical| electrical.solver.solved_by()),
+            heat_solved_by: rises.and(self.thermal.as_ref()).and_then(|thermal| thermal.solver.solved_by()),
         };
         let warmth = match (rises, &point.cooling, &self.mesh.thermal) {
             (Some(rises), Some(cooling), Some(mesh)) => Some(Warmth { rises, cooling, mesh }),

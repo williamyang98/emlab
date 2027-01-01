@@ -1,6 +1,6 @@
 //! The resistors that a board would be solved as, to look at before anything is calculated.
 
-use electrothermal_25d::{DiscreteScene25d, HeatSheet, Mesher25d, ThermalMesh};
+use electrothermal_25d::{DiscreteScene25d, HeatSheet, Mesher25d, ThermalMesh, Unknowns};
 use pcb_import::PcbBoard;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,8 @@ pub struct PowerMesh {
     pub gaps: Vec<Gap>,
     /// `None` if the config leaves the heat out.
     pub heat: Option<HeatNetwork>,
+    /// What a solver would have to find, which an automatic [`PowerConfig::method`] goes by.
+    pub unknowns: Unknowns,
 }
 
 impl PowerMesh {
@@ -66,7 +68,7 @@ impl PowerMesh {
             position_m: gap.position_m,
             length_m: gap.length_m,
         });
-        Ok(Self { layers, gaps: gaps.collect(), heat })
+        Ok(Self { layers, gaps: gaps.collect(), heat, unknowns: mesh.unknowns(&scene.point) })
     }
 
     /// How many nodes there are, and how many resistors between them on the layers.

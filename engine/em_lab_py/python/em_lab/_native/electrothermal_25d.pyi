@@ -14,6 +14,10 @@ Node: TypeAlias = tuple[int, int]
 """A node of a grid by its place in the arrays, `(row, column)`."""
 Pads: TypeAlias = tuple[int, PlanarShape] | Sequence[tuple[int, PlanarShape]]
 """A shape on a layer, or several, such as all pads of one pin."""
+Method: TypeAlias = Literal["direct", "multigrid"]
+"""How the equations of a mesh are solved, with the same results. `"direct"` is exact, and then quick for other currents, but takes
+more and more time and memory as the board grows. `"multigrid"` corrects a guess until it is within about 1e-8, with little memory and
+on several threads."""
 
 
 class Material25d:
@@ -631,6 +635,37 @@ class Temperatures:
         what anything survives. The results are then of when this was given up."""
 
 
+class SolvedBy:
+    """How one of the two networks was solved."""
+
+    @property
+    def method(self) -> Method: ...
+    @property
+    def unknowns(self) -> int:
+        """How many voltages or temperatures were to be found."""
+    @property
+    def multigrid_from(self) -> int | None:
+        """The size that decided it. `None` if the method was chosen."""
+    @property
+    def reason(self) -> str:
+        """Such as `41,210 unknowns, fewer than 100,000`."""
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class Differences:
+    """The largest differences between two solutions of one mesh, in any place."""
+
+    @property
+    def voltage_v(self) -> float: ...
+    @property
+    def current_a(self) -> float:
+        """In a port, a barrel, or between two cells of a sheet."""
+    @property
+    def celsius(self) -> float | None:
+        """`None` without temperatures."""
+    def __eq__(self, other: object, /) -> bool: ...
+
+
 class Solution25d:
     """What a solve gives."""
 
@@ -651,6 +686,15 @@ class Solution25d:
     @property
     def temperatures(self) -> Temperatures | None:
         """`None` without `OperatingPoint.cooling`."""
+    @property
+    def current_solved_by(self) -> SolvedBy | None:
+        """`None` if no current was solved."""
+    @property
+    def heat_solved_by(self) -> SolvedBy | None:
+        """`None` without `temperatures`."""
+    def differences(self, other: Solution25d) -> Differences:
+        """How far this is from another solution of the same scene and mesh, such as one by another `Method`. Raises `ValueError` if
+        they have other cells, ports or sheets."""
     def resistance_ohm(self, port: int) -> float:
         """Between the two sides of a port, if it is the only one."""
     def narrow_share(self, cells: float) -> float:
@@ -659,9 +703,19 @@ class Solution25d:
 
 
 class SceneSolver25d:
-    """A mesh with its factorised matrices, so that another operating point takes less time than the first."""
+    """A mesh with what it takes to solve its matrices, so that another operating point takes less time than the first.
 
-    def __new__(cls, mesh: DiscreteScene25d) -> SceneSolver25d: ...
+    Any mesh can be solved with each `Method`. With `None`, each of its two networks goes by its own size: `"multigrid"` from
+    `multigrid_from` unknowns on, and `"direct"` below."""
+
+    def __new__(
+        cls, mesh: DiscreteScene25d, method: Method | None = None, *, multigrid_from: int = 100_000
+    ) -> SceneSolver25d: ...
+    @property
+    def method(self) -> Method | None:
+        """What was chosen. The solution has what was used."""
+    @property
+    def multigrid_from(self) -> int: ...
     @property
     def mesh(self) -> DiscreteScene25d: ...
     def solve(self, point: OperatingPoint) -> Solution25d:

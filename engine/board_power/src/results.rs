@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use electrothermal_25d::{BarrelId, SheetMap};
+use electrothermal_25d::{BarrelId, SheetMap, SolvedBy};
 use serde::{Deserialize, Serialize};
 
 /// A pin of a port.
@@ -212,6 +212,10 @@ pub struct PowerResults {
     /// estimate, as all copper is taken to be as warm as the hottest. The temperature only counts if neither a
     /// load nor another part heats the board by itself.
     pub headroom: Option<f64>,
+    /// `None` if no current was solved.
+    pub current_solved_by: Option<SolvedBy>,
+    /// `None` without [`Self::heat`].
+    pub heat_solved_by: Option<SolvedBy>,
 }
 
 impl PowerResults {

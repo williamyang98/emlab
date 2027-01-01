@@ -105,6 +105,21 @@ J. Adam, who wrote TRM, gives the rise of a trace on several boards. The limit i
 **How deep his planes are is a guess.** He doesn't say, so we spaced all four layers evenly. With planes 0.2 mm deep, these would be 5 to
 36 % too cool. So this shows that the effect has the right size, and not more.
 
+## Direct or multigrid
+
+The equations of a board can be [solved in two ways](../design/board_power#the-current), which have to find the same. This only compares the two with each other. That
+both are right is what the sections above are for.
+
+| 60 × 40 mm, 2 mm trace with 5 A | Hottest | Voltage | Largest difference, anywhere |
+| --- | ---: | ---: | --- |
+| 1 layer | 25.546357 K | 53.836878 mV | 3.8e-6 K, 3.7e-9 V, 3.0e-8 A |
+| 4 layers, trace on the top | 8.297950 K | 50.795690 mV | 1.9e-6 K, 3.7e-9 V, 3.0e-8 A |
+| 4 layers, trace inside | 7.653201 K | 50.685355 mV | 1.9e-6 K, 3.7e-9 V, 3.0e-8 A |
+
+Both find all digits of the first two columns. The maps are in single precision, and the differences are about its last digit.
+
+The limit is $10^{-5}$ of the rise, of the voltage across the trace, and of its current.
+
 ## An imported board
 
 It is solved in the same way as the boards here, with nothing set by hand. A trace on FR-4 of 1.6 mm without other copper, with the current that warms
@@ -142,6 +157,7 @@ IPC-2152 isn't free, so its charts aren't here. What they say is from formulas t
 | `engine/electrothermal_25d_scenarios/src/ipc_2152.rs` | Against the charts, and other boards | Yes |
 | `engine/electrothermal_25d_scenarios/src/brooks_adam.rs` | Against the 3D solver | Yes |
 | `engine/electrothermal_25d_scenarios/src/multilayer.rs` | Boards with four layers | Yes |
+| `engine/electrothermal_25d_scenarios/src/methods.rs` | Direct or multigrid | Yes |
 | `engine/em_lab_py/tests/test_trace_heating.py` | One trace of the charts, from Python | No, CI runs no tests of the Python library |
 
-All but the last are on [the list of validation tests](../guide/testing#the-list-of-validation-tests), so they are on the Tests page too: search for `heat` or `4 layers`.
+All but the last are on [the list of validation tests](../guide/testing#the-list-of-validation-tests), so they are on the Tests page too: search for `heat`, `4 layers` or `multigrid`.

@@ -154,3 +154,30 @@ def test_a_scene_of_another_config_is_refused(demo: PcbBoard, olimex: PcbBoard) 
     built.scene.add_barrel(built.scene.barrels[0])
     with pytest.raises(ValueError, match="of another scene"):
         board_power.measure(config, built, solution)
+
+
+def test_the_config_chooses_the_method(demo: PcbBoard) -> None:
+    config = along_the_trace(2.0).replace(heat=HeatConfig())
+    assert config.method is None
+    direct = board_power.solve(demo, config.replace(method="direct"))
+    multigrid = board_power.solve(demo, config.replace(method="multigrid"))
+    for results, method in ((direct, "direct"), (multigrid, "multigrid")):
+        assert results.current_solved_by is not None and results.current_solved_by.method == method
+        assert results.heat_solved_by is not None and results.heat_solved_by.method == method
+    assert multigrid.total_w == pytest.approx(direct.total_w, rel=1e-6)
+    assert direct.heat is not None and multigrid.heat is not None
+    assert multigrid.heat.hottest.celsius == pytest.approx(direct.heat.hottest.celsius, abs=1e-4)
+    assert "method='direct'" in repr(config.replace(method="direct"))
+
+    # The mesh says beforehand what an automatic choice leads to
+    mesh = board_power.mesh(demo, config)
+    assert mesh.current_unknowns is not None and mesh.heat_unknowns is not None
+    larger = max(mesh.current_unknowns, mesh.heat_unknowns)
+    mixed = board_power.solve(demo, config.replace(multigrid_from=larger))
+    assert mixed.current_solved_by is not None and mixed.heat_solved_by is not None
+    assert (mixed.current_solved_by.unknowns, mixed.heat_solved_by.unknowns) == (mesh.current_unknowns, mesh.heat_unknowns)
+    for by in (mixed.current_solved_by, mixed.heat_solved_by):
+        assert (by.method, by.multigrid_from) == ("multigrid" if by.unknowns >= larger else "direct", larger)
+        assert ("at least" if by.unknowns >= larger else "fewer than") in by.reason
+    with pytest.raises(ValueError, match="'direct', 'multigrid' or None"):
+        config.replace(method="magic")  # type: ignore[arg-type]

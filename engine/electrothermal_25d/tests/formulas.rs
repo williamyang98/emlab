@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use electrothermal_25d::{
     Barrel, BarrelId, Contact, ContinuousScene25d, Cooling, Drive, ElectrothermalError, LayerId, Material25d, MaterialId,
-    Mesher25d, NetId, OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d, Way,
+    Mesher25d, Method, MethodChoice, NetId, OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d, Way,
 };
 
 const MM: f64 = 1e-3;
@@ -467,6 +467,57 @@ fn a_solver_can_be_used_again() {
             assert!((a - b).abs() <= 1e-9 * b.abs(), "{a} and {b} for {point:?}");
         }
     }
+}
+
+/// Any scene can be solved with any method, chosen after it was meshed, and a solver can change it.
+#[test]
+fn all_methods_solve_a_mesh_alike() {
+    let (mut scene, copper, layers, net) = bare(2);
+    scene.add_shape(layers[0], net, rect([0.0, 0.0], [12.0, 2.0]));
+    scene.add_shape(layers[1], net, rect([10.0, 0.0], [20.0, 2.0]));
+    scene.add_barrel(Barrel::round([11.0 * MM, 1.0 * MM], 0.3 * MM, 20e-6, copper, [layers[0], layers[1]], net));
+    let (from, to) = (pin(net, layers[0], rect([0.0, 0.0], [1.0, 2.0])), pin(net, layers[1], rect([19.0, 0.0], [20.0, 2.0])));
+    let port = scene.add_port("along", vec![from], vec![to]);
+    let warm = |amps: f64| OperatingPoint { cooling: Some(Cooling::still_air(25.0)), ..through(port, amps) };
+    let mesh = Mesher25d { current_cell_m: 0.1 * MM, heat_cell_m: Some(0.2 * MM) }.mesh(&scene).unwrap();
+
+    let mut direct = SceneSolver25d::new(mesh.clone()).with_method(Method::Direct);
+    let mut multigrid = SceneSolver25d::new(mesh.clone()).with_method(Method::Multigrid);
+    for point in [warm(1.0), through(port, 1.0), warm(2.0)] {
+        let (a, b) = (direct.solve(&point).unwrap(), multigrid.solve(&point).unwrap());
+        for (solution, method) in [(&a, Method::Direct), (&b, Method::Multigrid)] {
+            assert_eq!(solution.current_solved_by.unwrap().method, method);
+            let solved = [solution.current_solved_by, solution.heat_solved_by].map(|by| by.map(|by| by.unknowns));
+            let counted = mesh.unknowns(&point);
+            assert_eq!([counted.current, counted.heat], solved);
+            assert_eq!(solution.heat_solved_by.map(|by| by.method), point.cooling.map(|_| method));
+        }
+        let apart = a.differences(&b).unwrap();
+        println!("{apart:?}");
+        assert!(apart.voltage_v < 1e-6 * a.port(port).voltage_v, "{apart:?}");
+        assert!(apart.current_a < 1e-5, "{apart:?}");
+        assert_eq!(apart.celsius.is_some(), point.cooling.is_some());
+        assert!(apart.celsius.is_none_or(|kelvin| kelvin < 1e-4), "{apart:?}");
+    }
+
+    let (one, two) = (direct.solve(&warm(1.0)).unwrap(), direct.solve(&warm(2.0)).unwrap());
+    let apart = one.differences(&two).unwrap();
+    assert!(apart.current_a >= 0.999 && apart.celsius.unwrap() > 1.0, "{apart:?}");
+    assert_eq!(one.differences(&direct.solve(&through(port, 1.0)).unwrap()), None, "only one has temperatures");
+    let finer = Mesher25d { current_cell_m: 0.05 * MM, heat_cell_m: Some(0.2 * MM) }.mesh(&scene).unwrap();
+    assert_eq!(one.differences(&SceneSolver25d::new(finer).solve(&warm(1.0)).unwrap()), None, "other cells");
+
+    // Networks as small as these are factorised, and each goes by its own size
+    let Some((current, heat)) = mesh.unknowns(&warm(1.0)).current.zip(mesh.unknowns(&warm(1.0)).heat) else { unreachable!() };
+    assert!(heat < current, "{heat} and {current}");
+    let used = |choice: MethodChoice| {
+        let solution = SceneSolver25d::new(mesh.clone()).with_method(choice).solve(&warm(1.0)).unwrap();
+        [solution.current_solved_by, solution.heat_solved_by].map(|by| (by.unwrap().method, by.unwrap().multigrid_from))
+    };
+    assert_eq!(used(MethodChoice::default()), [(Method::Direct, Some(100_000)); 2]);
+    let from = |multigrid_from: usize| MethodChoice { multigrid_from, ..MethodChoice::default() };
+    assert_eq!(used(from(current)), [(Method::Multigrid, Some(current)), (Method::Direct, Some(current))]);
+    assert_eq!(used(MethodChoice { always: Some(Method::Direct), ..from(0) }), [(Method::Direct, None); 2]);
 }
 
 /// The current crosses a slot that is narrower than a cell, and the mesher can tell where.
