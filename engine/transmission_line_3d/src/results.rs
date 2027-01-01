@@ -236,6 +236,8 @@ impl TransmissionLineResults {
     /// How much a wave fades between the ports of one run says little: the waves that the launch sends beside the line,
     /// and what the sides of the grid leave of them, change it by up to 40 % of the loss of a microstrip. They are the
     /// same in all runs.
+    ///
+    /// @design(solver/transmission_line#loss-in-3d)
     pub(crate) fn compared_with(self, without_copper: Option<Self>, reference: Option<Self>, config: &Line3d) -> Self {
         let losses = {
             let without_copper = without_copper.as_ref().unwrap_or(&self);

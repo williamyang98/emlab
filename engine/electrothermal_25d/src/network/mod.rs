@@ -7,6 +7,8 @@
 //!
 //! It knows no materials and no scenes. The matrix of a small mesh is factorised, and that of a large one is solved by
 //! [`multigrid`], which needs far less memory.
+//!
+//! @design(solver/electrothermal_25d#the-equations)
 
 mod mesh;
 mod solve;

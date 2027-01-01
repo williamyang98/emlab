@@ -18,6 +18,8 @@ fn ipc_2221_a(section_m2: f64, rise_k: f64) -> f64 {
 ///
 /// It is the same as making the [`BoardScene`], meshing it with [`PowerConfig::mesher`], solving that with
 /// [`PowerConfig::solver`], and giving the solution to [`PowerResults::new`].
+///
+/// @design(analysis/board_power#step-by-step-or-without-a-board)
 pub fn analyze(board: &PcbBoard, config: &PowerConfig) -> Result<PowerResults, PowerError> {
     scope::scope!("board_power::analyze");
     let scene = BoardScene::new(board, config)?;

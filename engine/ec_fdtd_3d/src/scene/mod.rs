@@ -208,6 +208,8 @@ impl ShapeRole {
 ///
 /// Decouples visual grouping, netlist highlighting, and layer colouring from physical
 /// [`Material`] deduplication.
+///
+/// @design(pcb_visualisation#semantic-metadata-live-colour-modes)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapeMeta {
     /// Electrical net name (e.g. `"/D+"`, `"GND"`).

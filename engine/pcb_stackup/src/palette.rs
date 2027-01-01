@@ -104,6 +104,8 @@ impl DielectricAppearance {
 
 /// Semantic feature role used to assign deterministic view-space depth priority across all 3D PCB
 /// renderers (`Dielectric < Pour < Other < Trace < Pad < Via`).
+///
+/// @design(pcb_visualisation#priority-assignment)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PcbRole {
     Dielectric,

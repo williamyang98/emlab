@@ -4,7 +4,7 @@
 //! product with [`Kernel`] in the spectrum. So no matrix is stored, and conjugate gradients needs 10 to 30 steps, as the
 //! inverse of the kernel is known too.
 //!
-//! @design(solver/planar_mom#charge-for-the-capacitance)
+//! @design(solver/planar_mom#the-charge)
 
 use rf_math::EPSILON_0_SI;
 use rustfft::num_complex::Complex64;
@@ -188,6 +188,8 @@ impl Solution {
 
 /// Conjugate gradients, up to a relative residual. They start from `guess`, or from 0. `apply` takes a vector and
 /// writes the product.
+///
+/// @design(solver/planar_mom#the-search-for-the-solution)
 pub(crate) fn solve_linear(
     rhs: &[f64],
     guess: Option<Vec<f64>>,

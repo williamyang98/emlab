@@ -546,6 +546,8 @@ impl<'a> Tracer<'a> {
     }
 
     /// Measures all stops. A cut that goes through no trace is left out, and the one next to it stands for its length.
+    ///
+    /// @design(analysis/trace_impedance#cut-across-the-trace)
     fn segments(&self, caveats: &mut Vec<String>) -> Result<Vec<TraceSegment>, PcbImportError> {
         let mut out: Vec<TraceSegment> = Vec::new();
         let mut last_cut: Option<LastCut> = None;

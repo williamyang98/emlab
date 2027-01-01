@@ -7,6 +7,8 @@
 //!   projection helpers.
 //! - [`MsaaBlitPipeline`] and [`MsaaOffscreenTarget`]: 4× MSAA `Rgba8Unorm` + `Depth32Float`
 //!   offscreen render target and fullscreen-triangle blit pipeline for `egui_wgpu` paint callbacks.
+//!
+//! @design(pcb_visualisation#three-3d-viewers)
 
 use cgmath::{Deg, InnerSpace, Matrix4, Point3, Vector3, perspective};
 use egui::{Color32, FontId, Pos2, Rect, Response, Stroke, Ui};
@@ -361,6 +363,8 @@ impl OrbitCamera3d {
     }
 
     /// Returns the `(near, far)` clip planes used by [`Self::view_proj`] for `radius_m`.
+    ///
+    /// @design(pcb_visualisation#tight-near-plane-translucent-hardware-bias)
     pub fn depth_range(&self, radius_m: f32) -> (f32, f32) {
         let radius = radius_m.max(1e-3);
         let dist = radius * self.distance_factor;

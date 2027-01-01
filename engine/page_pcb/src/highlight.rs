@@ -1,4 +1,6 @@
 //! Which part of a board stands out, while the rest is see-through.
+//!
+//! @design(pcb_visualisation#the-board-viewer-of-pcb-import)
 
 use pcb_import::{board::DrillHole, geometry::CopperFeature};
 

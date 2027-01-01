@@ -1,6 +1,6 @@
 //! Words for what is only drawn, for those who can't see it: screen readers, tests and the assistant.
 //!
-//! @design(assistant)
+//! @design(assistant#how-it-is-built)
 
 use egui::{Response, Role, Ui, WidgetInfo};
 

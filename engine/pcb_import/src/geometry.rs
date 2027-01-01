@@ -168,6 +168,8 @@ pub fn intersect_layer_cut(
 /// crosses them at a slant. The copper beyond the outermost of them moves along, so that its clearance
 /// is the one square to the trace. Their pads and teardrops are left out where the cut
 /// crosses the trace itself.
+///
+/// @design(analysis/trace_impedance#cut-across-the-trace)
 pub(crate) fn intersect_trace_cut(
     features: &[CopperFeature],
     origin: [f64; 2],

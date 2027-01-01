@@ -1,7 +1,7 @@
 //! The Search tab beside the board: its nets, components, vias, ports and copper, and what of it is
 //! highlighted.
 //!
-//! @design(pcb_visualisation)
+//! @design(pcb_visualisation#the-board-viewer-of-pcb-import)
 
 use std::collections::{BTreeMap, BTreeSet};
 

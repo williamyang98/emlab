@@ -3,6 +3,8 @@
 //! It sets the controls themselves, as the user would. So their limits and units hold, and no page needs a list of its
 //! settings. Undo puts back the copy that the page [keeps](visualiser_ui::kept_state), and sets what isn't in that by its
 //! control. What can't work is refused before the user sees it.
+//!
+//! @design(assistant#using-it)
 
 use egui::accesskit::{NodeId, Role};
 use serde::Deserialize;

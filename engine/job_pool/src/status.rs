@@ -1,4 +1,6 @@
 //! What the pool is doing, for a profiler or a test.
+//!
+//! @design(web_workers#watching-the-workers)
 
 use serde::{Deserialize, Serialize};
 

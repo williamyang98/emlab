@@ -1,6 +1,8 @@
 //! The optimisers of both solvers, which solve one design after the other. Draws nothing by itself.
 //!
 //! The saved runs are in the [`OptimiserRuns`] of each solver. This hands them their results, and starts the next run.
+//!
+//! @design(analysis/via_tuning#who-runs-it)
 
 use electrostatic_2d_ui::{ProfileSession, profile_session};
 use via_25d::{RunningVia25d, Via25dConfig, Via25dResults};

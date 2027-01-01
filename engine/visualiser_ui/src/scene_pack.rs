@@ -1,8 +1,9 @@
-// @design(pcb_visualisation)
 //! GPU packing for the geometry views: `#[repr(C)]` `bytemuck::Pod` structs matching the WGSL
 //! layouts of the CSG raymarcher and the non-uniform Yee-grid DDA shaders (@pitfall(PIT-003)),
 //! built from a [`ContinuousScene`] (CSG view) or a meshed [`DiscreteScene`] + [`MeshReport`]
 //! (Yee view).
+//!
+//! @design(pcb_visualisation#gpu-colour-plumbing)
 
 use bytemuck::{Pod, Zeroable};
 use cgmath::{InnerSpace, Matrix3, Quaternion, Rad, Rotation, Vector3};

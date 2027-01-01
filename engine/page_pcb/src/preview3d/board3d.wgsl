@@ -40,6 +40,7 @@ fn vs_main(in: VsIn) -> VsOut {
     // Tiny view-space depth priority (<= 0.04% of camera distance) driven by the semantic
     // hierarchy Pour < Trace < Pad < Via so coplanar faces and sidewalls never Z-fight without
     // shifting physical vertex positions or pulling distant geometry through.
+    // @design(pcb_visualisation#the-view-space-depth-bias-formula)
     let near = u.depth_params.x;
     let far = u.depth_params.y;
     let vz = clip.w;

@@ -1,6 +1,6 @@
 //! The search box and query of a panel that searches what is in a scene or on a board.
 //!
-//! @design(pcb_visualisation)
+//! @design(pcb_visualisation#dock-layer-layout)
 
 use egui::Ui;
 

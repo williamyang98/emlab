@@ -4,7 +4,7 @@
 //! To set the old numbers again isn't enough, as some follow others until somebody edits them, such as the width of the top
 //! of a trace. Setting the old one would not make it follow again.
 //!
-//! @design(assistant)
+//! @design(assistant#using-it)
 
 use std::{any::Any, collections::HashMap, sync::Arc};
 

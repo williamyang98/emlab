@@ -23,6 +23,8 @@ const FEED_DEADBAND: f64 = 0.0075;
 
 /// What a run of a solver is worth. The sizes depend on how much its results change by chance, when a design moves by a
 /// fraction of a cell.
+///
+/// @design(analysis/via_tuning#in-2-5d-and-in-3d)
 struct RunRules {
     /// Relative parameter change of a probe run, large enough to stand clear of that noise.
     probe: f64,
@@ -137,6 +139,8 @@ impl ViaOptimiseSpec {
 
     /// Tunes one size of `config` and leaves the others, for its `port_ohms`. `None` if that size can't be tuned.
     /// The gap at the entry is tuned with that at the exit while it is the same for both, and so stays one size.
+    ///
+    /// @design(analysis/via_tuning#tuning-one-size)
     pub fn for_one(solver: ViaSolver, config: &ViaConfig, param: ViaSearchParam) -> Option<Self> {
         if !Self::can_tune(config, param) {
             return None;
@@ -1090,6 +1094,8 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
     /// target, corrected by its measured impedance if that has not been tried yet. On a coarse
     /// mesh a correction can land on the same cells and do nothing, or tip the trace onto other
     /// cells, so once one fails to halve the line's error the trace is left where it read best.
+    ///
+    /// @design(analysis/via_tuning#traces)
     fn best_trace(&self, feed: &ViaOptimiseVar, config: &ViaConfig) -> Result<f64, String> {
         let (target, end) = (self.spec.target_ohms, end_of(feed.param)?);
         let line_error = |p: &ViaOptimisePoint<R>| (p.line_ohms(end) - target).abs();
@@ -1132,6 +1138,8 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
 
     /// Indices of the tuned parameters that open the core up in 2D as they grow. None when the via
     /// crosses fewer than two planes: it then has no core, so the 2D model doesn't describe it.
+    ///
+    /// @design(analysis/via_tuning#kinds-of-via)
     fn core_params(&self) -> Vec<usize> {
         if self.original.core_planes().is_none() {
             return Vec::new();

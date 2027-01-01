@@ -191,6 +191,7 @@ fn vs_main(v: VsIn) -> VsOut {
     // Tiny view-space depth priority (<= 0.08% of camera distance) driven by the semantic role
     // hierarchy Dielectric < Pour < Other < Trace < Pad < Via (or an explicit per-shape override)
     // so coplanar faces win cleanly without pulling geometry behind a copper layer through.
+    // @design(pcb_visualisation#the-view-space-depth-bias-formula)
     if (v.role == ROLE_ADD && v.priority > 0.0 && vz > near) {
         let vz_depth = max(vz * (1.0 - 8.0e-4 * v.priority), near);
         clip_z = (far / max(far - near, 1.0e-12)) * (vz - near * (vz / vz_depth));

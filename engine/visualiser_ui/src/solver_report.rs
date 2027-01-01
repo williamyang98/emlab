@@ -1,7 +1,7 @@
 //! How the solvers of the open page are doing, for the assistant and tests. Whatever runs a solver reports it in every
 //! frame, so no page has to describe its solvers a second time.
 //!
-//! @design(assistant)
+//! @design(assistant#using-it)
 
 use egui::{Context, Id};
 

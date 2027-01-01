@@ -3,6 +3,8 @@
 //!
 //! So no port has to be free or typed in, and either of the two can start first. Of two running apps, the one that was
 //! started last is used, as it wrote the file.
+//!
+//! @design(assistant#connecting-a-model)
 
 use std::{
     fs,

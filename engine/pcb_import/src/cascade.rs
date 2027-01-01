@@ -350,6 +350,8 @@ impl<'a> Joined<'a> {
 }
 
 /// What the model of a via is a cascade of, from the entry to the exit. The model itself goes from the top down.
+///
+/// @design(analysis/trace_impedance#go-through-a-via)
 fn parts_of_jump(plan: &ViaJumpPlan, solved: &SolvedVia) -> Vec<ViaPart> {
     let mut parts = solved.network.via_parts(&solved.model.via);
     if plan.entry_layer > plan.exit_layer {

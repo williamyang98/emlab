@@ -256,6 +256,8 @@ impl StubSolver<'_> {
     /// (farads): from each pad to the other, and to the other trace that passes by. 0 for a single trace.
     ///
     /// The model of a via only has the capacitance of each pad with the ground.
+    ///
+    /// @design(analysis/trace_impedance#go-through-a-via)
     pub fn via_coupling_f(&self, layer: usize, barrels: &[[f64; 2]]) -> f64 {
         gpu_common::profile_scope!("StubSolver::via_coupling_f");
         /// Copper around the barrels that is taken into account (metres).

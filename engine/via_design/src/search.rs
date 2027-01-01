@@ -1,5 +1,7 @@
 //! The sizes of a via that the [`ViaOptimiser`](crate::ViaOptimiser) can vary, and the range that the rest of the
 //! design leaves each of them.
+//!
+//! @design(analysis/via_tuning#extending-it)
 
 use pcb_stackup::{DielectricKind, StackupLayerKind};
 

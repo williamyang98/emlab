@@ -283,6 +283,8 @@ pub struct SceneComposer {
     /// [`WorldFrame::Metres`] to line up with the field layers.
     pub frame: WorldFrame,
     /// Multisample anti-aliasing sample count (`1` = off, `4` = 4× MSAA).
+    ///
+    /// @design(pcb_visualisation#msaa)
     pub sample_count: u32,
     /// Multisampled colour target resolved into `target_view` at the end of `encode_render`.
     msaa_color: Option<(wgpu::TextureView, [u32; 2], wgpu::TextureFormat, u32)>,

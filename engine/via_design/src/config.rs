@@ -2968,6 +2968,8 @@ impl ViaConfig {
     ///
     /// Every via has all five. Stubs hang off the path, so they are not in it: see
     /// [`Self::stubs`].
+    ///
+    /// @design(analysis/via_tuning#how-it-reads-the-curve)
     pub fn tdr_path(&self) -> Result<Vec<TdrSection>, String> {
         let entry = self
             .entry_signal_idx()

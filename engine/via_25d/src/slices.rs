@@ -5,7 +5,7 @@
 //! - **Side Axisymmetric (R–Z)**: Cylindrical slice of the full stackup (pads, antipads, NFPs,
 //!   backdrills, stubs, coplanar pour, and equivalent return boundary).
 //!
-//! Design overview: @design(solver/via_25d#what-is-solved-and-what-is-reused).
+//! @design(solver/via_25d#what-is-solved-and-what-is-reused)
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Meshed2d,
@@ -261,6 +261,8 @@ fn mesh_antipad(config: &Via25dConfig, ra: f64, is_slot: bool) -> Result<Meshed2
 ///
 /// The view from above takes a plane for endlessly thick, so its capacitance itself isn't that of the via. But both
 /// shapes are wrong in the same way, and the sizes that match fit those that match in 3D.
+///
+/// @design(solver/via_25d#a-slot-round-both-vias)
 pub(crate) fn with_round_antipads(config: &Via25dConfig) -> Result<Via25dConfig, String> {
     let mut round = config.clone();
     round.via.clear_slots();

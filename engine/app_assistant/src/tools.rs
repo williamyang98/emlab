@@ -1,4 +1,6 @@
 //! What a model can call: the name, help and inputs of each tool.
+//!
+//! @design(assistant#using-it)
 
 use egui_inspection::EncodedPng;
 use serde::de::DeserializeOwned;

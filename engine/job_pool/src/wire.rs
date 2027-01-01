@@ -1,5 +1,7 @@
 //! Jobs and results as bytes, for Web Workers: MessagePack. It is binary, so numbers stay exact, and it says what it
 //! holds, which the types that are also saved as JSON need.
+//!
+//! @design(web_workers#sending-data)
 
 use std::{
     collections::BTreeMap,

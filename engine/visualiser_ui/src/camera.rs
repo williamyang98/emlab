@@ -34,6 +34,8 @@ pub struct Camera3D {
     pub fov_deg: f32,
     /// Visual-only axis expansion `[sx, sy, sz]` (default `[1.0, 1.0, 1.0]`). Stretches all 3D
     /// layers consistently without altering physics or meshing.
+    ///
+    /// @design(pcb_visualisation#visual-axis-scaling)
     pub axis_scale: [f32; 3],
 }
 
@@ -102,6 +104,8 @@ impl Camera3D {
     /// The camera as a pinhole in physical coordinates for a viewport of `aspect`, with a depth
     /// range that encloses `[bounds_min, bounds_max]` from the current position (including
     /// [`Self::axis_scale`]).
+    ///
+    /// @design(pcb_visualisation#tight-near-plane-translucent-hardware-bias)
     pub fn physical_view(
         &self,
         bounds_min: Vector3<f32>,

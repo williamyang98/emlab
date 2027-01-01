@@ -2,6 +2,8 @@
 //! job at a time.
 //!
 //! The page keeps the queue. `job_worker.ts` is the worker's side of the messages, and calls the functions at the end.
+//!
+//! @design(web_workers#starting-a-worker)
 
 use std::{
     cell::RefCell,

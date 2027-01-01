@@ -1,4 +1,3 @@
-// @design(pcb_visualisation)
 //! Geometry inspector for the layered 3D scene ([`crate::scene_viewport::SceneViewport`]).
 //!
 //! Given the declared [`ContinuousScene`] behind a simulation and the mesh it was baked from, it
@@ -6,6 +5,8 @@
 //! [`SceneLayer::Gizmos`]) and explains the meshing: picking in the 3D view, the painter's list of
 //! shapes, what each feature snapped to, per-cell materials and solver values, every grid line
 //! and what placed it, grading rulers, and the equivalent circuit's R, C, and L.
+//!
+//! @design(pcb_visualisation)
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -43,6 +44,8 @@ use inspect::{
 
 /// Non-zero sentinel with alpha = 0 for hiding an owned zero-thickness PEC sheet face in
 /// `shader_yee_dda.wgsl` (0 means "unset, fall back to `pec_color`").
+///
+/// @design(pcb_visualisation#design-invariants-anti-patterns-to-avoid)
 const PEC_SHEET_HIDDEN: u32 = 0x0000_0001;
 
 /// Canonical display order for semantic shape roles.
@@ -1027,6 +1030,8 @@ impl GeometryInspector {
     /// - Port / Probe / Feature → select directly (toggles off if already selected).
     /// - Netted shape → Level 1: Net → Level 2: Net + Role → Level 3: Specific Shape → Defocus.
     /// - Un-netted shape → toggle shape selection directly.
+    ///
+    /// @design(pcb_visualisation#viewport-selection)
     fn apply_viewport_click(&mut self, hit: Option<SceneId>) {
         let Some(id) = hit else {
             self.select(None);

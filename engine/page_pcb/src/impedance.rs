@@ -1,4 +1,6 @@
 //! The Viewer tab of the trace impedance: what to calculate, and the columns around the board.
+//!
+//! @design(analysis/trace_impedance#running-it)
 
 use gpu_common::profiler::{self, ProfileSession};
 use job_pool::{JobHandle, Priority, Shared, submit_with};

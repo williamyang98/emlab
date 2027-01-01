@@ -1,4 +1,6 @@
 //! [`Shared`]: data that many jobs need, such as a board. Each Web Worker gets it once.
+//!
+//! @design(web_workers#large-data)
 
 use std::{
     any::Any,

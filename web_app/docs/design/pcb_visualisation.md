@@ -42,7 +42,7 @@ Populated by `pcb_import::build_fdtd_scene` and `via_design::ViaConfig::build_sc
 
 ---
 
-## Visual Axis Scaling (`X× / Y× / Z×`)
+## Visual Axis Scaling (`X× / Y× / Z×`) {#visual-axis-scaling}
 
 Thin PCBs ($22\text{ mm} \times 11\text{ mm} \times 1.6\text{ mm}$ with $35\ \mu\text{m}$ copper) are hard to inspect at 1:1. `Camera3D::axis_scale` (`[f32; 3]`, default `[1.0, 1.0, 1.0]`) applies a pure rendering transform through `PhysicalView` without mutating geometry, meshing, or physics:
 
@@ -51,7 +51,7 @@ Thin PCBs ($22\text{ mm} \times 11\text{ mm} \times 1.6\text{ mm}$ with $35\ \mu
 
 ---
 
-## 4× MSAA in `SceneComposer`
+## 4× MSAA in `SceneComposer` {#msaa}
 
 `SceneComposer` defaults to `sample_count: 4` (`viewport_3d::MSAA_SAMPLES`) for resolvable colour formats (`Rgba8Unorm`, `Bgra8Unorm`, sRGB variants, `Rgba16Float`), falling back to `1` otherwise:
 
@@ -103,7 +103,7 @@ Both viewers derive depth priority from the shared `pcb_stackup::PcbRole::depth_
 
 ---
 
-## 3D Workbench UX, Docks & Progressive Selection
+## 3D Workbench UX, Docks & Progressive Selection {#workbench}
 
 To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter as new PCB/EM workflows are added, `visualiser_ui` follows a fixed dock layout and selection contract. What applies to every page (which dock holds what, how selecting works, labels, and showing only what the user declared) is in the [egui Style Guide](../guide/egui_style_guide). This section is how the 3D workbench does it.
 
@@ -126,7 +126,7 @@ and the visible layers stay the same.
 - **In Trace Impedance the chosen net or pair is highlighted**, unless something else is picked in the search. `Highlight Chosen Trace` in the Layers tab turns that off. DC Power does the same with its net, until a map covers it.
 - A via or piece of copper that is picked also has a frame, because its whole net is highlighted.
 
-### 3D Viewport Selection Priority & Drill-Down
+### 3D Viewport Selection Priority & Drill-Down {#viewport-selection}
 Clicking in the 3D viewport (`GeometryInspector::pick_at` + `apply_viewport_click`) follows two deterministic rules:
 
 1. **Hit resolution (ray picking)**:

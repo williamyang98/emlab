@@ -1,6 +1,7 @@
 //! Solving a [`Via25dConfig`] on this thread ([`run_sync`]) or in the background ([`Via25dConfig::start`]).
 //!
-//! Design overview: @design(solver/via_25d#running-it), and @design(web_workers) for the jobs.
+//! @design(solver/via_25d#running-it)
+//! @design(web_workers)
 
 use std::f64::consts::PI;
 
@@ -18,6 +19,8 @@ use crate::{
 
 /// Estimates the equivalent coaxial return radius `r_cyl` for the axisymmetric side solve from
 /// `via.coax_z0_2d()` (fast BEM) or falls back to `via.return_vias.distance_m`.
+///
+/// @design(solver/via_25d#how-one-side-solve-gives-every-capacitance)
 fn initial_return_cyl_r(via: &ViaConfig) -> f64 {
     if let Some(Ok(z_bem)) = via.coax_z0_2d() {
         let er = f64::from(via.core_er());

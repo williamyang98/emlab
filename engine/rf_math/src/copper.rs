@@ -3,6 +3,8 @@
 //! Current only flows in a thin skin. So the inside doesn't matter, and the surface has an impedance: the voltage along
 //! it for each ampere that crosses a metre of its width. This holds while the skin is much thinner than the copper,
 //! which is above about 50 MHz for 35 µm.
+//!
+//! @design(solver/via_25d#loss-in-the-copper)
 
 use std::f64::consts::PI;
 

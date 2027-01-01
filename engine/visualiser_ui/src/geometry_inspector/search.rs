@@ -1,9 +1,10 @@
-// @design(pcb_visualisation)
 //! Unified Right-Dock `Search & Filter` panel for the 3D workbench.
 //!
 //! Searches **Ports & Probes** whether or not a [`ContinuousScene`] is attached, and adds
 //! **Nets**, **Layers**, **Roles**, and **Shapes** filtering/highlighting when a declared scene
 //! is present.
+//!
+//! @design(pcb_visualisation#dock-layer-layout)
 
 
 use ec_fdtd_3d::{

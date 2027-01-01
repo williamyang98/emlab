@@ -1,5 +1,7 @@
 //! The tools that work on the imported board, and the tabs of each. All of them show the same board, so its zoom and its
 //! visible layers stay when another one is opened.
+//!
+//! @design(pcb_visualisation#the-board-viewer-of-pcb-import)
 
 use electrostatic_2d_ui::sub_tab_bar;
 use visualiser_ui::ui::{ViewBar, ViewTab};

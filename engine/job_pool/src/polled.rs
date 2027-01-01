@@ -1,4 +1,6 @@
 //! [`Polled`]: awaiting something from a page that draws frames.
+//!
+//! @design(web_workers#work-in-stages)
 
 use std::{
     future::Future,

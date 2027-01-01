@@ -1,4 +1,6 @@
 //! When a job ran in a Web Worker, and what it did when: the worker's side of the profiler.
+//!
+//! @design(web_workers#profiling-the-jobs)
 
 use scope::timing::{self, ScopeRecord};
 use serde::{Deserialize, Serialize};

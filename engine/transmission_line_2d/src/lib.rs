@@ -7,6 +7,8 @@
 //!
 //! The second row is only for hatched planes, which a cut through the line can't show. The cut is solved with solid
 //! planes, and [`planar_mom`] says what the hatches change.
+//!
+//! @design(solver/transmission_line#what-each-solver-gives)
 
 mod hatched;
 mod line;

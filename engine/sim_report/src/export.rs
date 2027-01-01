@@ -3,7 +3,7 @@
 //! JSON has everything, for a script. The others are made from the same data: a table for a spreadsheet, and text for a
 //! chat, which has the numbers that sum the plot up before any points.
 //!
-//! @design(assistant)
+//! @design(assistant#using-it)
 
 use std::ops::RangeInclusive;
 

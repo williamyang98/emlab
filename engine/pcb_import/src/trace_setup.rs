@@ -1,7 +1,7 @@
 //! [`TraceSetup`]: which stretch of which traces is tested, and where its ports are. The 2.5D profile and
 //! the 3D simulation both read it, so that their results can be compared.
 //!
-//! @design(analysis/trace_impedance)
+//! @design(analysis/trace_impedance#find-the-path)
 
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;

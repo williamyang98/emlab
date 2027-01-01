@@ -13,6 +13,7 @@
 //! the field is there follows from the capacitance or the inductance with the edges moved.
 //!
 //! @design(solver/planar_mom#the-thickness-of-the-copper)
+//! @design(solver/planar_mom#the-loss-of-the-copper)
 
 use std::f64::consts::{FRAC_1_PI, FRAC_1_SQRT_2, PI, SQRT_2};
 

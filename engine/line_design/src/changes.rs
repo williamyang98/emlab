@@ -1,4 +1,6 @@
 //! What differs between two designs, in words, and which solver that matters to.
+//!
+//! @design(solver/transmission_line#what-each-solver-gives)
 
 use pcb_stackup::{LengthUnit, StackupLayer, StackupLayerKind};
 use rf_math::LineParam;

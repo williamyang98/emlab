@@ -1,4 +1,6 @@
 //! Interactive WebGPU 3D PCB board preview built on [`visualiser_ui::viewport_3d`].
+//!
+//! @design(pcb_visualisation#three-3d-viewers)
 
 pub mod gpu;
 pub mod mesh;

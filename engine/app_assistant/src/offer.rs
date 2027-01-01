@@ -1,5 +1,7 @@
 //! Shows a [`Proposal`] to the user, and applies or takes back what they decide. They can let the model apply the next
 //! ones without asking, see [`Auto`].
+//!
+//! @design(assistant#using-it)
 
 use std::time::Duration;
 

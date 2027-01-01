@@ -1,6 +1,6 @@
 //! The current on the sheets of a period: [`Circuit`], and [`Currents`] for what is solved.
 //!
-//! @design(solver/planar_mom#current-for-the-inductance)
+//! @design(solver/planar_mom#the-current)
 
 use rf_math::MU_0_SI;
 use serde::{Deserialize, Serialize};

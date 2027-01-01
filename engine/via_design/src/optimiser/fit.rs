@@ -188,6 +188,8 @@ pub fn valid_step(
 }
 
 /// Where the fit's window sits on the TDR time axis (picoseconds).
+///
+/// @design(analysis/via_tuning#how-it-reads-the-curve)
 pub struct TdrWindow {
     pub via_start: f64,
     pub via_end: f64,

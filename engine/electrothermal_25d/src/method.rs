@@ -23,6 +23,8 @@ impl Method {
 }
 
 /// Which [`Method`] to use: always the same one, or by how large each of the two networks of a scene is.
+///
+/// @design(solver/electrothermal_25d#choosing-between-them)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MethodChoice {

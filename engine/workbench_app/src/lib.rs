@@ -8,7 +8,7 @@ pub mod web;
 
 /// Everything that a Web Worker can be asked to do. The page and its workers both call this first.
 ///
-/// @design(web_workers)
+/// @design(web_workers#in-the-code)
 pub fn register_jobs() {
     board_power::register_jobs();
     job_pool::register::<electrostatic_2d::SolveJob>();

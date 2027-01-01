@@ -1,7 +1,8 @@
-// @design(pcb_visualisation)
 //! Cropped 3D FDTD board-subsection builder: lowers a [`PcbBoard`] crop window into an
 //! [`ec_fdtd_3d::ContinuousScene`] using [`Shape::Extruded2d`] / [`Shape::Sheet2d`] alongside
 //! 3D [`Shape::Cylinder`] via barrels and dielectric [`Shape::Box`] slabs.
+//!
+//! @design(pcb_visualisation#semantic-metadata-live-colour-modes)
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 

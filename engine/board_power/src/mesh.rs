@@ -1,4 +1,6 @@
 //! The resistors that a board would be solved as, to look at before anything is calculated.
+//!
+//! @design(analysis/board_power#the-mesh)
 
 use electrothermal_25d::{DiscreteScene25d, HeatSheet, Mesher25d, ThermalMesh, Unknowns};
 use pcb_import::PcbBoard;

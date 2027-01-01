@@ -182,6 +182,8 @@ impl ViaConfig {
 
     /// Solves the feed at `end` on this thread (or returns the kept solution): the width for the
     /// target impedance, or the impedance of the set width.
+    ///
+    /// @design(solver/via_25d#arrive-on-the-trace)
     pub fn solve_feed_2d(&self, end: FeedEnd) -> Result<FeedSolution, String> {
         let key = self.feed_key(end)?;
         if let Some(hit) = find_solved(&key) {
@@ -245,6 +247,8 @@ impl ViaConfig {
 /// Solved feeds of a design that something takes along, so that it doesn't depend on what is still in the cache. A job
 /// needs them too: a Web Worker has a cache of its own, and would otherwise solve them again, or take the formula's
 /// widths.
+///
+/// @design(web_workers#what-a-worker-doesn-t-know)
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct KnownFeeds(Vec<(String, FeedSolution)>);
 

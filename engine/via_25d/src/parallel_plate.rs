@@ -5,7 +5,7 @@
 //! short-circuit return vias via the 2D Helmholtz Green's function $H_0^{(2)}(kr)$ and Schur
 //! complement elimination of the grounded return-via ports.
 //!
-//! Design overview: @design(solver/via_25d#go-down-the-barrel).
+//! @design(solver/via_25d#go-down-the-barrel)
 
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_4, PI};

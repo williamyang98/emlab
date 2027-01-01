@@ -1,7 +1,7 @@
 //! 2-port ABCD microwave network cascade and synthetic Gaussian-pulse TDR / S-parameter
 //! synthesis for a PCB via transition.
 //!
-//! Design overview: @design(solver/via_25d#join-it-all).
+//! @design(solver/via_25d#join-it-all)
 
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
@@ -308,6 +308,8 @@ impl CascadeElement {
 }
 
 /// The copper of a trace, whose loss is from the skin effect.
+///
+/// @design(solver/via_25d#loss-in-the-copper)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceCopper {
     pub conductivity_s_m: f64,
@@ -332,6 +334,8 @@ impl TraceCopper {
 }
 
 /// Feed trace segment connecting a port to the via transition.
+///
+/// @design(solver/via_25d#arrive-on-the-trace)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeedSegment {
     /// Without loss, like the speed.
@@ -356,6 +360,8 @@ impl FeedSegment {
 }
 
 /// Open-ended vertical stub hanging off the entry or exit junction.
+///
+/// @design(solver/via_25d#leave-past-the-stub)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StubCascade {
     /// Ordered from the junction outward to the open tip.
@@ -597,6 +603,8 @@ fn loss_tangent_of(layer: &StackupLayer) -> f64 {
 /// its pure excess discontinuity capacitance `ΔC_k >= 0` (single-barrel to ground, in Farads).
 ///
 /// `lost_charge` is from [`electrostatic_2d::SceneSolver::lost_charge`], and gives the loss of each layer in the same way.
+///
+/// @design(solver/via_25d#how-one-side-solve-gives-every-capacitance)
 pub fn extract_layer_capacitances(
     via: &ViaConfig,
     geom: &SideModelGeometry,
@@ -659,6 +667,8 @@ pub fn extract_layer_capacitances(
 
 /// Small series inductance where the current turns from a trace into the barrel, across the pad and the rim of the
 /// antipad, and what it is worked out from.
+///
+/// @design(solver/via_25d#turn-into-the-via)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BendInductance {
     /// From the trace to its plane, but at most the radius of the pad.

@@ -12,6 +12,8 @@
 //! the page (see [`Edited`]), until it is called with `None`.
 //!
 //! Call [`install`] once with egui's render state before showing a preview.
+//!
+//! @design(pcb_visualisation#three-3d-viewers)
 
 mod drawing;
 mod gpu;

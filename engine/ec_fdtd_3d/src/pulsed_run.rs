@@ -32,6 +32,8 @@ pub trait PulsedRun: Sized {
     fn results(&self, steps_completed: usize) -> Self::Results;
 
     /// A second simulation that takes the same steps, if the results compare the two. It can have one of its own.
+    ///
+    /// @design(solver/transmission_line#loss-in-3d)
     fn alongside(&self) -> Option<&Alongside<Self>> {
         None
     }

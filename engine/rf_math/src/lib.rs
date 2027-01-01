@@ -571,6 +571,8 @@ impl TwoPortNetworkResult {
     ///
     /// The ports have to be less than half a wavelength apart: above that, the permittivity is wrong. Right at half a
     /// wavelength, the impedance is too.
+    ///
+    /// @design(solver/transmission_line#hatched-planes-in-3d)
     pub fn as_symmetric_section(mut self, port_separation_m: f64) -> Self {
         let j = Complex64::new(0.0, 1.0);
         for k in 0..self.freqs_hz.len() {
@@ -618,6 +620,8 @@ pub fn compute_port_spectrum(
 ///
 /// The rest is taken to go on as straight as the end of the record. That is right for all frequencies at which it takes
 /// much longer than a wave to fade. The one at 0 Hz stays as it is.
+///
+/// @design(solver/transmission_line#loss-in-3d)
 pub fn compute_port_spectrum_with_tail(
     v_t: &[f64],
     i_t: &[f64],

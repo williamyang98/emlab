@@ -1,4 +1,6 @@
 //! [`JobHandle`]: how a job's result gets to who asked for it.
+//!
+//! @design(web_workers#what-can-happen-to-a-job)
 
 use std::{
     future::Future,
