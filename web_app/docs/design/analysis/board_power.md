@@ -106,7 +106,8 @@ DC Power on the PCB Import page does the same without code. On its Viewer tab:
 1. Click the pad that feeds a net, such as the output of a regulator. Then click the pad of each part that takes current from it.
    The lists beside the board do the same by name.
 2. Check what was filled in: the voltage, from the name of the net, the current of each load, and the pins. A part has all of its pins on
-   that net, and returns through all of its ground pins. One without a ground pin returns at the closest capacitor on the net. To change that, select the
+   that net, and returns through all of its ground pins. One without a ground pin returns at the closest capacitor on the net. Mounting pads,
+   which KiCad names `MP`, are left out, as no wire goes to them. To change that, select the
    row and click: on a pin to leave it out or add it, or on a ground pin of another part to return there.
 3. If the current goes through an inductor, a ferrite or a fuse, add it under Parts on the Way. The net behind it is then fed
    too.

@@ -37,7 +37,7 @@ print(f"{1e3 * results.total_w:.0f} mW lost in the board, {results.heat.hottest.
 - **The first pins are where the current comes out of the part, the second where it goes back.** Without the second, ground
   has no resistance.
 - **Several pins of one part share the current** by how well each is connected. `load.minus.pins` says how much each has.
-- **`board.net_pins("+3.3V")`** lists the pins of a net.
+- **`board.net_pins("+3.3V")`** lists the pins of a net. Leave out mounting pads such as `J1.MP`, which no wire goes to.
 - **`heats_board`** turns what a load draws into heat at its pads, as a chip does.
 
 A part that the current goes through, such as a ferrite or a fuse, is a `SeriesPart`. It leads the supply on to the net behind it.

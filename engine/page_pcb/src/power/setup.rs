@@ -119,9 +119,9 @@ impl PartPins {
         of_part.map_or(&[], Vec::as_slice)
     }
 
-    /// `end` first, and then the others beside it.
+    /// `end` first, and then the others beside it, but not those that only hold the part to the board.
     fn with(&self, end: &End) -> Vec<End> {
-        let others = self.beside(end).iter().filter(|other| other.place != end.place);
+        let others = self.beside(end).iter().filter(|other| other.place != end.place && !other.is_mounting_pad());
         [end].into_iter().chain(others).cloned().collect()
     }
 }
@@ -293,9 +293,12 @@ impl Circuit {
         self.supplies.iter().find_map(|supply| supply.backs.first()).map(|back| back.net.clone())
     }
 
-    /// All ground pins of the part where a current from `end` most likely goes back, with the closest first.
+    /// All ground pins of the part where a current from `end` most likely goes back, with the closest first. Mounting pads are
+    /// left out, unless the board has no other ground.
     fn backs_of(&self, end: &End) -> Vec<End> {
-        self.returns_near(end).first().map_or_else(Vec::new, |back| self.of_parts.with(back))
+        let near = self.returns_near(end);
+        let back = near.iter().find(|back| !back.is_mounting_pad()).or(near.first());
+        back.map_or_else(Vec::new, |back| self.of_parts.with(back))
     }
 
     /// All supplies and loads, with their pins and where they return.
@@ -869,6 +872,36 @@ mod tests {
         let mut config = PowerConfig::default();
         circuit.add_to(&mut config);
         assert_eq!((config.ports[1].plus.len(), config.ports[1].minus.len()), (2, 2));
+    }
+
+    #[test]
+    fn mounting_pads_are_no_returns_unless_picked() {
+        // The closest one of a connector is its mounting pad
+        let pins = [("J3.1", "VBUS", 0.0), ("J3.MP", "GND", 0.5), ("J3.4", "GND", 1.0), ("J3.5", "GND", 2.0), ("J4.MP1", "GND", 9.0)];
+        let pins = pins.map(|(pin, net, x_mm)| end(pin, net, x_mm));
+        let mut of_parts = PartPins::default();
+        for end in &pins {
+            of_parts.0.entry((end.part().unwrap().to_owned(), end.net.clone())).or_default().push(end.clone());
+        }
+        let ground = |end: &End| Ground { end: end.clone(), bypassed: None };
+        let of = |grounds: &[End]| Circuit {
+            grounds: grounds.iter().map(ground).collect(),
+            of_parts: of_parts.clone(),
+            ..Circuit::default()
+        };
+        let mut circuit = of(&pins[1..]);
+        circuit.click(pins[0].clone());
+        assert_eq!(backs(&circuit), ["J3.4, J3.5"]);
+        circuit.click(pins[1].clone());
+        assert_eq!(backs(&circuit), ["J3.4, J3.5, J3.MP"]);
+        circuit.click(pins[1].clone());
+        assert_eq!(backs(&circuit), ["J3.4, J3.5"]);
+        // A connector without another ground pin returns elsewhere, and only a board without any uses such a pad
+        circuit.click(end("J4.1", "VBUS", 9.0));
+        assert_eq!(backs(&circuit)[1], "J3.5, J3.4");
+        let mut circuit = of(&pins[4..]);
+        circuit.click(end("J4.1", "VBUS", 9.0));
+        assert_eq!(backs(&circuit), ["J4.MP1"]);
     }
 
     #[test]

@@ -35,7 +35,7 @@ use map::{Pictures, PowerMap};
 use mesh_view::{MeshPart, Network};
 use outcome::ResultTab;
 use setup::{Circuit, Click, Row, Task, label_of, path_port};
-use pcb_import::{PcbBoard, Polarity, path::part_of};
+use pcb_import::{PcbBoard, Polarity, path::{is_mounting_pad, part_of}};
 
 /// The size of a place on the copper that isn't a pin (metres), such as the tip of a probe.
 const SPOT_M: f64 = 0.5e-3;
@@ -69,6 +69,11 @@ impl End {
     /// `U4` of the pin `U4.29`.
     fn part(&self) -> Option<&str> {
         if let Place::Pin(pin) = &self.place { Some(part_of(pin)) } else { None }
+    }
+
+    /// Whether it only holds its part to the board, so that no current goes through it.
+    fn is_mounting_pad(&self) -> bool {
+        matches!(&self.place, Place::Pin(pin) if is_mounting_pad(pin))
     }
 
     /// Whether both are of one part, and on one net.

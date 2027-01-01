@@ -365,6 +365,13 @@ pub fn part_of(pin: &str) -> &str {
     pin.rsplit_once('.').map_or(pin, |(part, _)| part)
 }
 
+/// Whether a pin such as `J1.MP` or `J1.MP2` is one that only holds its part to the board, as KiCad names them. It can be on
+/// ground, but no wire goes to it.
+pub fn is_mounting_pad(pin: &str) -> bool {
+    let number = pin.rsplit_once('.').and_then(|(_, name)| name.strip_prefix("MP"));
+    number.is_some_and(|number| number.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn net_graph(board: &PcbBoard, net: &str) -> Result<NetGraph, PcbImportError> {
     let graph = NetGraph::new(board, net);
     if graph.adj.iter().flatten().any(|edge| edge.kind == EdgeKind::Trace) {
