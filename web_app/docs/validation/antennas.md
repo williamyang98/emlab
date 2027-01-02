@@ -48,6 +48,7 @@ A steered beam falls short by 3 to 4°. That is expected: each patch sends most 
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/ec_fdtd_scenarios/src/cases/patch_antenna.rs` | Patch | No, needs a GPU |
+| `engine/antenna_3d/tests/antenna_pipeline.rs` | The patch's steps by hand give the same as in one call, and its run is long enough | Meshes only |
 | `engine/ec_fdtd_scenarios/src/cases/slot_antenna.rs` | Slot | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/planar_phased_array.rs` | Arrays | No, needs a GPU |
 | `engine/phased_array_3d/tests/phased_array_pipeline.rs` | Arrays of 2 × 2 and 4 × 4, from the array design | Meshes only |

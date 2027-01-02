@@ -1,11 +1,12 @@
 //! [`PulsedRun`]: stepping a [`Simulation`] that is driven by a finite pulse and read through
-//! scalar probes, shared by the designs that measure a network's response.
+//! scalar probes and far-field boxes, shared by the designs that measure a network's response or an antenna.
 
 use std::sync::{Mutex, MutexGuard};
 
 use gpu_common::GpuError;
 
 use crate::{
+    ntff::{FarFieldResult, FarFieldTicket, NtffProbeHandle},
     probes::{ProbeHandle, ProbeTicket},
     runner::SourceHandle,
     simulation::Simulation,
@@ -31,6 +32,21 @@ pub trait PulsedRun: Sized {
     /// The results after `steps_completed` steps, from the samples that have been read back.
     fn results(&self, steps_completed: usize) -> Self::Results;
 
+    /// The boxes that record the far field. They are sampled after every step, too.
+    fn far_field_boxes(&self) -> Vec<&NtffProbeHandle> {
+        Vec::new()
+    }
+
+    /// Queues the evaluation of what the boxes have recorded so far, once the samples of the probes are back. Flush
+    /// `sim`, and hand what comes back to [`Self::set_far_field`]. [`run_to_completion`] does all of that.
+    fn eval_far_field(&self, _sim: &mut Simulation) -> Result<Vec<FarFieldTicket>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Keeps the far field for the next [`Self::results`]: one for each ticket of [`Self::eval_far_field`], in their
+    /// order, or none to forget it.
+    fn set_far_field(&self, _evaluated: Vec<FarFieldResult>) {}
+
     /// A second simulation that takes the same steps, if the results compare the two. It can have one of its own.
     ///
     /// @design(solver/transmission_line#loss-in-3d)
@@ -49,13 +65,16 @@ pub trait PulsedRun: Sized {
         if steps == 0 {
             return Ok(());
         }
-        let probes = self.probes();
+        let (probes, boxes) = (self.probes(), self.far_field_boxes());
         let mut updates = Vec::with_capacity(self.sources().len());
         for _ in 0..steps {
             stage_drive(self, sim.current_step(), &mut updates);
             sim.update_sources(&updates).map_err(|e| e.to_string())?;
             sim.step();
             sim.sample_probes(&probes).map_err(|e| e.to_string())?;
+            for &at in &boxes {
+                sim.sample_probe(at).map_err(|e| e.to_string())?;
+            }
         }
         sim.flush();
         Ok(())
@@ -83,8 +102,9 @@ pub trait PulsedRun: Sized {
         Ok(tickets)
     }
 
-    /// Clears the fields and probe histories, ready for step 0.
+    /// Clears the fields, the probe histories and the far field, ready for step 0.
     fn reset(&self, sim: &mut Simulation) {
+        self.set_far_field(Vec::new());
         if let Some(other) = self.alongside() {
             other.run.reset(&mut other.sim());
         }
@@ -175,13 +195,22 @@ fn stage_drive<R: PulsedRun>(
 }
 
 /// Queues what is left of `run`'s [`PulsedRun::total_steps`] and waits until every sample is in
-/// the probes' histories.
+/// the probes' histories, and the far field is evaluated.
 pub async fn run_to_completion(run: &impl PulsedRun, sim: &mut Simulation) -> Result<(), String> {
     let remaining = run.total_steps().saturating_sub(sim.current_step());
     run.step(sim, remaining)?;
     run.flush_probes(sim).map_err(|e| e.to_string())?;
     for probe in run.probes() {
         probe.read_history().await.map_err(|e| e.to_string())?;
+    }
+    let tickets = run.eval_far_field(sim)?;
+    if !tickets.is_empty() {
+        sim.flush();
+        let mut evaluated = Vec::with_capacity(tickets.len());
+        for ticket in tickets {
+            evaluated.push(ticket.await.map_err(|e| e.to_string())?);
+        }
+        run.set_far_field(evaluated);
     }
     let mut next = run.alongside();
     while let Some(other) = next {

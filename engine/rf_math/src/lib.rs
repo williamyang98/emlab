@@ -1434,6 +1434,20 @@ pub fn planar_array_factor_power(
     af_x.norm_sqr() * af_y.norm_sqr()
 }
 
+/// Resonant frequency (Hz) of a rectangular microstrip patch of resonant length `length_m` and width `width_m`, on a
+/// substrate `height_m` thick with `epsilon_r`. The fields reach past both ends, so the patch acts as if it were longer.
+///
+/// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 14.2.1,
+/// Eq. (14-1)–(14-4).
+pub fn rectangular_patch_resonance_hz(length_m: f64, width_m: f64, height_m: f64, epsilon_r: f64) -> f64 {
+    let (w, h, er) = (width_m, height_m, epsilon_r);
+    let eps_reff = 0.5 * (er + 1.0) + 0.5 * (er - 1.0) / (1.0 + 12.0 * h / w).sqrt();
+    let dl_over_h = 0.412 * ((eps_reff + 0.3) * (w / h + 0.264))
+        / ((eps_reff - 0.258) * (w / h + 0.8));
+    let l_eff = length_m + 2.0 * dl_over_h * h;
+    C0_SI / (2.0 * l_eff * eps_reff.sqrt())
+}
+
 /// Two-slot cavity-model element factor (linear power) for a rectangular microstrip patch of
 /// resonant length `length_m` (along `X`, E-plane) and width `width_m` (along `Y`, H-plane) over
 /// an infinite ground plane (`+Z` upper hemisphere, `0` for `cos(theta) <= 0`).

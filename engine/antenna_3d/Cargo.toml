@@ -1,0 +1,15 @@
+[package]
+name = "antenna_3d"
+version = "0.1.0"
+edition = "2024"
+description = "Headless design of antennas made of traces on a board, simulated in 3D: their S11, impedance and far field"
+
+[dependencies]
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+rf_math = { path = "../rf_math" }
+
+[dev-dependencies]
+pollster = { workspace = true, features = ["macro"] }
+gpu_common = { path = "../gpu_common", features = ["tests"] }

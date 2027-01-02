@@ -273,7 +273,7 @@ fn balanis_planar_array_and_patch_formulas_match_textbook_identities() {
     use rf_math::{
         ArrayTaper, array_taper_weights, pearson_correlation, planar_array_factor_power,
         planar_array_progressive_phases, rectangular_patch_element_factor_power,
-        wrap_angle_diff_deg,
+        rectangular_patch_resonance_hz, wrap_angle_diff_deg,
     };
 
     assert_eq!(array_taper_weights(4, ArrayTaper::Uniform), vec![1.0, 1.0, 1.0, 1.0]);
@@ -292,6 +292,13 @@ fn balanis_planar_array_and_patch_formulas_match_textbook_identities() {
     // Patch element factor is 1.0 at broadside (theta = 0) and 0.0 in the lower hemisphere
     assert!((rectangular_patch_element_factor_power(7.5e-3, 9.0e-3, k0, 0.0, 0.0) - 1.0).abs() < 1e-12);
     assert_eq!(rectangular_patch_element_factor_power(7.5e-3, 9.0e-3, k0, std::f64::consts::PI, 0.0), 0.0);
+
+    // Example 14.1 of Balanis: designed for 10 GHz on RT/duroid 5880, with its rounded dimensions
+    let example = rectangular_patch_resonance_hz(9.06e-3, 11.86e-3, 1.588e-3, 2.2);
+    assert!((example / 10.0e9 - 1.0).abs() < 0.005, "got {example}");
+    // A thin patch on air is half a wave long
+    let on_air = rectangular_patch_resonance_hz(15.0e-3, 15.0e-3, 1.0e-6, 1.0);
+    assert!((on_air / (rf_math::C0_SI / 30.0e-3) - 1.0).abs() < 1e-3, "got {on_air}");
 
     assert!((pearson_correlation(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]) - 1.0).abs() < 1e-12);
     assert!((wrap_angle_diff_deg(350.0, 10.0) - 20.0).abs() < 1e-12);

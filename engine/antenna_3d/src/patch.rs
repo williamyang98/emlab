@@ -1,0 +1,244 @@
+//! [`PatchConfig`]: a rectangular patch that a microstrip feeds.
+
+use ec_fdtd_3d::{
+    Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, LinePort, Material, MeshReport, Mesher, Shape,
+};
+use gpu_common::primitives::Axis3D;
+use rf_math::{microstrip_hammerstad_jensen, rectangular_patch_resonance_hz};
+
+/// A patch over a ground plane, in metres. Its feed reaches into it between two notches, which sets the impedance.
+///
+/// The board lies from `z = 0`, its ground plane, up to the patch. The feed comes along `x`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatchConfig {
+    /// Cell width in the substrate; the air around is graded coarser.
+    pub resolution_m: f64,
+    pub epsilon_r: f64,
+    pub substrate_height_m: f64,
+    /// Along the feed. It sets the resonance.
+    pub patch_length_m: f64,
+    pub patch_width_m: f64,
+    pub feed_width_m: f64,
+    /// How far the feed reaches into the patch.
+    pub inset_length_m: f64,
+    /// Clearance either side of the feed inside the inset notch.
+    pub inset_gap_m: f64,
+    /// Feed length from the launch to the patch edge.
+    pub feed_length_m: f64,
+    /// Ground and substrate behind the launch.
+    pub gnd_margin_x_neg_m: f64,
+    /// Ground and substrate past the patch's radiating edge.
+    pub gnd_margin_x_pos_m: f64,
+    /// Ground and substrate either side of the patch.
+    pub gnd_margin_y_m: f64,
+    /// Air between the board and the PML, either side in `x` and `y`. At least a quarter wavelength is used.
+    pub air_side_m: f64,
+    pub air_below_m: f64,
+    pub air_above_m: f64,
+    pub pml_cells: usize,
+    /// Cells between the PML and the far-field box.
+    pub ntff_pml_margin: usize,
+    /// Resistance of the source, and what S11 refers to.
+    pub z_ref_ohms: f64,
+    pub f_max_hz: f64,
+    /// Simulated time a run covers (seconds), whatever the mesh's time step. If it is too short, the antenna still
+    /// rings at the end, and S11 looks wider than it is.
+    pub run_duration_s: f64,
+}
+
+impl Default for PatchConfig {
+    fn default() -> Self {
+        Self::rogers_10ghz()
+    }
+}
+
+impl PatchConfig {
+    /// 10 GHz inset-fed patch (`L = 9.0 mm`, `W = 11.4 mm`) on 0.9 mm RT/duroid 5880 (`eps_r = 2.2`)
+    /// with a 50 Ω feed, meshed at 0.3 mm in the substrate.
+    pub fn rogers_10ghz() -> Self {
+        Self {
+            resolution_m: 0.3e-3,
+            epsilon_r: 2.2,
+            substrate_height_m: 0.9e-3,
+            patch_length_m: 9.0e-3,
+            patch_width_m: 11.4e-3,
+            feed_width_m: 2.7e-3,
+            inset_length_m: 2.7e-3,
+            inset_gap_m: 0.6e-3,
+            feed_length_m: 4.8e-3,
+            gnd_margin_x_neg_m: 1.2e-3,
+            gnd_margin_x_pos_m: 3.0e-3,
+            gnd_margin_y_m: 3.0e-3,
+            air_side_m: 2.4e-3,
+            air_below_m: 2.4e-3,
+            air_above_m: 4.8e-3,
+            pml_cells: 8,
+            ntff_pml_margin: 2,
+            z_ref_ohms: 50.0,
+            f_max_hz: 16.0e9,
+            run_duration_s: 1.6e-9,
+        }
+    }
+
+    /// Ground (and substrate) extent along `x` and `y`.
+    pub fn ground_size_m(&self) -> (f64, f64) {
+        (
+            self.gnd_margin_x_neg_m + self.feed_length_m + self.patch_length_m + self.gnd_margin_x_pos_m,
+            self.patch_width_m + 2.0 * self.gnd_margin_y_m,
+        )
+    }
+
+    /// The launch plane along `x`.
+    pub fn launch_x_m(&self) -> f64 {
+        self.gnd_margin_x_neg_m
+    }
+
+    /// The port plane, halfway along the feed.
+    pub fn port_x_m(&self) -> f64 {
+        self.launch_x_m() + 0.5 * self.feed_length_m
+    }
+
+    /// Where it should resonate, by the formulas of Balanis.
+    pub fn estimated_resonance_hz(&self) -> f64 {
+        rectangular_patch_resonance_hz(
+            self.patch_length_m,
+            self.patch_width_m,
+            self.substrate_height_m,
+            self.epsilon_r,
+        )
+    }
+
+    /// The frequencies S11 is given for.
+    pub fn band_hz(&self) -> (f64, f64) {
+        let estimate = self.estimated_resonance_hz();
+        ((0.55 * estimate).max(0.5e9), 1.45 * estimate)
+    }
+
+    /// 17 far-field frequencies spanning +/- 25% around [`Self::estimated_resonance_hz`].
+    pub fn far_field_freqs_hz(&self) -> Vec<f64> {
+        let f_center = self.estimated_resonance_hz();
+        let f_lo = (0.75 * f_center).max(1.0e9);
+        let f_hi = 1.25 * f_center;
+        let n = 17usize;
+        (0..n)
+            .map(|k| f_lo + (f_hi - f_lo) * (k as f64) / ((n - 1) as f64))
+            .collect()
+    }
+
+    pub fn feed_z0_ohms(&self) -> f64 {
+        microstrip_hammerstad_jensen(self.feed_width_m, self.substrate_height_m, self.epsilon_r, 0.0)
+            .map(|a| a.z0_ohms)
+            .unwrap_or(50.0)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            ("resolution_m", self.resolution_m),
+            ("substrate_height_m", self.substrate_height_m),
+            ("patch_length_m", self.patch_length_m),
+            ("patch_width_m", self.patch_width_m),
+            ("feed_width_m", self.feed_width_m),
+            ("feed_length_m", self.feed_length_m),
+            ("f_max_hz", self.f_max_hz),
+            ("z_ref_ohms", self.z_ref_ohms),
+            ("run_duration_s", self.run_duration_s),
+        ];
+        for (name, v) in positive {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("{name} must be finite and positive (got {v})"));
+            }
+        }
+        if !(0.0..self.patch_length_m).contains(&self.inset_length_m) {
+            return Err("inset_length_m must be in 0..patch_length_m".to_owned());
+        }
+        if self.feed_width_m > self.patch_width_m {
+            return Err("feed_width_m must not exceed patch_width_m".to_owned());
+        }
+        if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
+            return Err("epsilon_r must be >= 1.0".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The antenna in metres, centred across `y`: a finite ground sheet at `z = 0` under a
+    /// substrate of the same footprint, the feed and inset patch (up to four sheets) on top, the
+    /// matched launch (a resistor and a source sharing the feed's edges), the measurement plane
+    /// halfway along the feed, and a far-field box just inside the PML.
+    ///
+    /// [`AntennaSimulation`](crate::AntennaSimulation) finds these by their labels:
+    /// - The source: `"port1_norton"`
+    /// - The port that S11 is measured at: `"port1"`
+    /// - The far-field box: `"huygens_box"`
+    pub fn build(&self) -> Result<ContinuousScene, String> {
+        gpu_common::profile_scope!("PatchConfig::build");
+        self.validate()?;
+        let h = self.substrate_height_m;
+        let (gx, gy) = self.ground_size_m();
+        let yc = 0.5 * gy;
+        let half = |w: f64| (yc - 0.5 * w, yc + 0.5 * w);
+        let feed_y = half(self.feed_width_m);
+        let patch_y = half(self.patch_width_m);
+        let x0 = self.launch_x_m();
+        let px = (x0 + self.feed_length_m, x0 + self.feed_length_m + self.patch_length_m);
+        let inset_x = px.0 + self.inset_length_m;
+
+        let mut scene = ContinuousScene::new();
+        let substrate = Material::dielectric("Substrate", self.epsilon_r as f32, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45]);
+        let id = scene.add(substrate, Shape::cuboid([0.0; 3], [gx, gy, h]));
+        scene.label(id, "substrate");
+        let ground = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, gx), (0.0, gy)));
+        scene.label(ground, "ground");
+        let sheet = |x, y| Shape::sheet_xy(h, x, y);
+        let feed = scene.add(Material::pec(), sheet((x0, inset_x), feed_y));
+        let patch = scene.add(Material::pec(), sheet((inset_x, px.1), patch_y));
+        scene.label(feed, "feed").label(patch, "patch");
+        if self.inset_length_m > 0.0 {
+            let flanks = [
+                ("patch_flank_neg", (patch_y.0, feed_y.0 - self.inset_gap_m)),
+                ("patch_flank_pos", (feed_y.1 + self.inset_gap_m, patch_y.1)),
+            ];
+            for (label, y) in flanks {
+                if y.1 > y.0 {
+                    let id = scene.add(Material::pec(), sheet((px.0, inset_x), y));
+                    scene.label(id, label);
+                }
+            }
+        }
+
+        // Matched Norton launch: the 50 Ω termination and the soft current source share edges.
+        let launch_gap = Aabb::cuboid([x0, feed_y.0, 0.0], [x0, feed_y.1, h]);
+        let id = scene.add_resistor(launch_gap, Axis3D::Z, self.z_ref_ohms as f32);
+        scene.label(id, "source_resistor");
+        let launch = scene.add_source(launch_gap, Axis3D::Z);
+        scene.label(launch, "port1_norton");
+        let port = scene.add_line_port(LinePort::new(Axis3D::X, self.port_x_m(), feed, ground));
+        scene.label(port, "port1");
+
+        let far_field = scene.add_far_field(FarFieldRegion::Inset(self.ntff_pml_margin), self.far_field_freqs_hz());
+        scene.label(far_field, "huygens_box");
+        Ok(scene)
+    }
+
+    /// `resolution_m` cells in the substrate, air graded coarser around the board, and PML on
+    /// every face. The air is at least a quarter wavelength deep at the lowest far-field
+    /// frequency, and the patch's edges get straddling cells by the thirds rule
+    /// (@pitfall(PIT-007)).
+    pub fn mesher(&self) -> Mesher {
+        Mesher::new(self.f_max_hz)
+            .min_frequency(self.far_field_freqs_hz()[0])
+            .resolution(self.resolution_m)
+            .pml(self.pml_cells)
+            .padding(self.air_side_m)
+            .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
+            .quarter_wave_padding(true)
+            .thirds_rule(true)
+    }
+
+    /// [`Self::build`], meshed by [`Self::mesher`].
+    pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("PatchConfig::mesh");
+        let scene = self.build()?;
+        let (discrete, report) = self.mesher().mesh(&scene)?;
+        Ok((scene, discrete, report))
+    }
+}

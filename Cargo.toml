@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "engine/antenna_3d",
     "engine/app_assistant",
     "engine/bench_common",
     "engine/bench_render",
@@ -49,6 +50,7 @@ members = [
     "engine/workbench_app",
 ]
 default-members = [
+    "engine/antenna_3d",
     "engine/app_assistant",
     "engine/bench_common",
     "engine/bench_render",

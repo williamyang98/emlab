@@ -257,6 +257,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "antenna_3d"
+version = "0.1.0"
+dependencies = [
+ "ec_fdtd_3d",
+ "gpu_common",
+ "pollster 1.0.3",
+ "rf_math",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1206,6 +1216,7 @@ dependencies = [
 name = "ec_fdtd_scenarios"
 version = "0.1.0"
 dependencies = [
+ "antenna_3d",
  "cgmath",
  "ec_fdtd_3d",
  "egui",
