@@ -1,13 +1,29 @@
 # Antennas
 
-Compared with textbook formulas only, which are estimates for an ideal antenna. So the limits are wide, and a pass says that a result is sensible, not that it is exact.
+One antenna is compared with a measurement. The others are only compared with textbook formulas, which are estimates for an ideal antenna. So their limits are wide, and a pass says that a result is sensible, not that it is exact.
+
+## Against a measurement
+
+The [2.4 GHz inverted-F antenna](https://www.ti.com/lit/pdf/swru120) that Texas Instruments published, with its S11 on a real board of FR4.
+
+| Result | Measured | Ours | Difference | Limit |
+| --- | --- | --- | --- | --- |
+| Resonance | 2.423 GHz | 2.389 GHz | −1.4 % | 3 % |
+| Below −10 dB from | 2.260 GHz | 2.234 GHz | −1.2 % | 4 % |
+| Below −10 dB to | 2.639 GHz | 2.626 GHz | −0.5 % | 4 % |
+| Highest S11 in the Bluetooth band | −17.4 dB | −15.7 dB | +1.7 dB | Below −10 dB |
+| Largest gain, and our directivity without losses | 3.3 dBi | 3.1 dBi | −0.2 dB | 1.5 dB |
+
+**The difference is within what we don't know about the board.** The report gives the sizes of the antenna and the thickness of the board, but not the size of the board or the εr of its FR4. We measured the board in a photo, and assumed an εr of 4.4. Other values that are just as likely move the resonance by 1 %, and the cells by half a percent. What we know, what we assumed and how much it matters is in `data/measured/ti_inverted_f`.
+
+**The gain says the least.** TI measured it with the radio chip as the source, and it includes losses, which our directivity doesn't.
 
 ## Single antennas at 10 GHz
 
 | Antenna | Result | Expected | Ours | Limit |
 | --- | --- | --- | --- | --- |
 | Patch | Resonance | 10.59 GHz (Balanis) | 10.69 GHz, +0.9 % | 8 % |
-| | Directivity | | 7.6 dBi | 5 to 9.5 dBi |
+| | Directivity | | 7.7 dBi | 5 to 9.5 dBi |
 | | Front to back | | 29.5 dB | Above 8 dB |
 | Slot in a plate | Resonance | 9.99 GHz (half a wave) | 9.50 GHz, −5.0 % | 8 % |
 | | Resistance | 486 Ω (Booker) | 441 Ω | 250 to 750 Ω |
@@ -39,7 +55,7 @@ A steered beam falls short by 3 to 4°. That is expected: each patch sends most 
 
 ## What is missing
 
-- **A measurement**, of an antenna whose dimensions and pattern or S11 are published.
+- **A second measured antenna**, best of all one whose board is described completely, and a measured pattern.
 - **A second solver.** None of our others can do antennas, so a result of another program would help too.
 - **How strongly the patches of an array affect each other.** No test checks it.
 
@@ -48,7 +64,8 @@ A steered beam falls short by 3 to 4°. That is expected: each patch sends most 
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/ec_fdtd_scenarios/src/cases/patch_antenna.rs` | Patch | No, needs a GPU |
-| `engine/antenna_3d/tests/antenna_pipeline.rs` | The patch's steps by hand give the same as in one call, and its run is long enough | Meshes only |
+| `engine/ec_fdtd_scenarios/src/cases/inverted_f_antenna.rs` | Inverted-F, against the measurement | No, needs a GPU |
+| `engine/antenna_3d/tests/antenna_pipeline.rs` | The steps by hand give the same as in one call, and the runs are long enough. The inverted-F for Bluetooth covers its band | Meshes only |
 | `engine/ec_fdtd_scenarios/src/cases/slot_antenna.rs` | Slot | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/planar_phased_array.rs` | Arrays | No, needs a GPU |
 | `engine/phased_array_3d/tests/phased_array_pipeline.rs` | Arrays of 2 × 2 and 4 × 4, from the array design | Meshes only |

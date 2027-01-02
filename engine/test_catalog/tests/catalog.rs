@@ -41,8 +41,9 @@ fn scenarios_run_once() -> Result<(), Failed> {
 }
 
 /// How many metrics and plots a scenario has to report. One that went missing would not fail otherwise.
-const REPORTED: [(TestId, usize, usize); 2] = [
+const REPORTED: [(TestId, usize, usize); 3] = [
     (TestId::Fdtd3d(ScenarioId::PatchAntenna10Ghz), 5, 3),
+    (TestId::Fdtd3d(ScenarioId::InvertedFAntenna2p4Ghz), 5, 2),
     (TestId::Fdtd3d(ScenarioId::SlotAntenna10Ghz), 6, 3),
 ];
 

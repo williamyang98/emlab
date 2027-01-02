@@ -6,6 +6,8 @@ use ec_fdtd_3d::{
 use gpu_common::primitives::Axis3D;
 use rf_math::{microstrip_hammerstad_jensen, rectangular_patch_resonance_hz};
 
+use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, evenly_spaced};
+
 /// A patch over a ground plane, in metres. Its feed reaches into it between two notches, which sets the impedance.
 ///
 /// The board lies from `z = 0`, its ground plane, up to the patch. The feed comes along `x`.
@@ -98,6 +100,10 @@ impl PatchConfig {
         self.launch_x_m() + 0.5 * self.feed_length_m
     }
 
+    pub(crate) fn port_center_m(&self) -> [f64; 3] {
+        [self.port_x_m(), 0.5 * self.ground_size_m().1, 0.5 * self.substrate_height_m]
+    }
+
     /// Where it should resonate, by the formulas of Balanis.
     pub fn estimated_resonance_hz(&self) -> f64 {
         rectangular_patch_resonance_hz(
@@ -119,10 +125,7 @@ impl PatchConfig {
         let f_center = self.estimated_resonance_hz();
         let f_lo = (0.75 * f_center).max(1.0e9);
         let f_hi = 1.25 * f_center;
-        let n = 17usize;
-        (0..n)
-            .map(|k| f_lo + (f_hi - f_lo) * (k as f64) / ((n - 1) as f64))
-            .collect()
+        evenly_spaced(f_lo, f_hi, 17)
     }
 
     pub fn feed_z0_ohms(&self) -> f64 {
@@ -132,7 +135,7 @@ impl PatchConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        let positive = [
+        all_positive(&[
             ("resolution_m", self.resolution_m),
             ("substrate_height_m", self.substrate_height_m),
             ("patch_length_m", self.patch_length_m),
@@ -142,12 +145,7 @@ impl PatchConfig {
             ("f_max_hz", self.f_max_hz),
             ("z_ref_ohms", self.z_ref_ohms),
             ("run_duration_s", self.run_duration_s),
-        ];
-        for (name, v) in positive {
-            if !v.is_finite() || v <= 0.0 {
-                return Err(format!("{name} must be finite and positive (got {v})"));
-            }
-        }
+        ])?;
         if !(0.0..self.patch_length_m).contains(&self.inset_length_m) {
             return Err("inset_length_m must be in 0..patch_length_m".to_owned());
         }
@@ -165,10 +163,7 @@ impl PatchConfig {
     /// matched launch (a resistor and a source sharing the feed's edges), the measurement plane
     /// halfway along the feed, and a far-field box just inside the PML.
     ///
-    /// [`AntennaSimulation`](crate::AntennaSimulation) finds these by their labels:
-    /// - The source: `"port1_norton"`
-    /// - The port that S11 is measured at: `"port1"`
-    /// - The far-field box: `"huygens_box"`
+    /// Its labels are in [`AntennaConfig::build`](crate::AntennaConfig::build).
     pub fn build(&self) -> Result<ContinuousScene, String> {
         gpu_common::profile_scope!("PatchConfig::build");
         self.validate()?;
@@ -210,12 +205,12 @@ impl PatchConfig {
         let id = scene.add_resistor(launch_gap, Axis3D::Z, self.z_ref_ohms as f32);
         scene.label(id, "source_resistor");
         let launch = scene.add_source(launch_gap, Axis3D::Z);
-        scene.label(launch, "port1_norton");
+        scene.label(launch, SOURCE);
         let port = scene.add_line_port(LinePort::new(Axis3D::X, self.port_x_m(), feed, ground));
-        scene.label(port, "port1");
+        scene.label(port, PORT);
 
         let far_field = scene.add_far_field(FarFieldRegion::Inset(self.ntff_pml_margin), self.far_field_freqs_hz());
-        scene.label(far_field, "huygens_box");
+        scene.label(far_field, FAR_FIELD_BOX);
         Ok(scene)
     }
 

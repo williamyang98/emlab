@@ -1227,6 +1227,8 @@ dependencies = [
  "phased_array_3d",
  "pollster 1.0.3",
  "rf_math",
+ "serde",
+ "serde_json",
  "sim_report",
  "transmission_line_3d",
  "via_3d",

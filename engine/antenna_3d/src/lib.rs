@@ -1,18 +1,22 @@
-//! Antennas made of traces on a board, simulated in 3D. Headless, and so far only a patch.
+//! Antennas made of traces on a board, simulated in 3D. Headless. There is a patch and an inverted-F.
 //!
 //! One run with a short pulse gives the match over a band of frequencies and the far field at the resonance:
 //!
 //! ```text
-//! PatchConfig ──► ContinuousScene ──► Mesher ──► (DiscreteScene, MeshReport) ──► Simulation ──► AntennaResults
+//! AntennaConfig ──► ContinuousScene ──► Mesher ──► (DiscreteScene, MeshReport) ──► Simulation ──► AntennaResults
 //! ```
 //!
-//! [`simulate_antenna`] does all of it. To stop on the way, call [`PatchConfig::build`], [`PatchConfig::mesher`],
+//! [`simulate_antenna`] does all of it. To stop on the way, call [`AntennaConfig::build`], [`AntennaConfig::mesher`],
 //! [`AntennaSimulation::from_meshed`] and [`AntennaSimulation::run_to_completion`] one after the other.
 
+pub mod config;
+pub mod inverted_f;
 pub mod patch;
 pub mod results;
 pub mod runner;
 
+pub use config::AntennaConfig;
+pub use inverted_f::{CopperRect, InvertedFConfig, InvertedFShape, StraightArm};
 pub use patch::PatchConfig;
 pub use results::{AntennaFarField, AntennaResults, CUT_HALF_SAMPLES, Resonance, SPHERE_N_PHI, SPHERE_N_THETA};
 pub use runner::{AntennaRun, AntennaSimulation, simulate_antenna};

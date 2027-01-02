@@ -4,25 +4,8 @@ The Phased Array 3D page (`engine/phased_array_3d`) steers the beam of a patch a
 antennas made of traces on a board: a patch, an inverted-F for Bluetooth, a slot, and the array. The first questions are then
 whether the antenna resonates at the right frequency and whether it matches 50 Î©. The pattern comes after that.
 
-`engine/antenna_3d` has the patch without a page: `PatchConfig` in, S11 and the far field out. The steps below build on it, in this order.
-
-## Step B: an inverted-F for Bluetooth
-
-- **Add an inverted-F for 2.45 GHz.** The ground is part of the antenna, so the size of the board, the area without copper and the
-  place of the antenna on the board are sizes of the design. Start with a straight arm. A meandered one is smaller, and can follow.
-  - **What it shares with the patch** is the run, S11 and the far field. `AntennaRun` in `antenna_3d/src/runner.rs` only knows
-    `PatchConfig` now. The patch is fed by a line with a port halfway, and the inverted-F by a port between its feed and the ground.
-  - **How long a run has to be** differs between antennas. `AntennaRun::total_steps` is a fixed time from the config. The tests stop when the energy has
-    decayed, with `RunToStop` in `ec_fdtd_scenarios/src/run_to_stop.rs`, which designs can't use where it is now. A run that is too short makes the band look too wide.
-  - **The peak of its pattern can be anywhere**, and not only above the board as for a patch. So `AntennaFarField::peak_dbi`
-    has to look at the whole sphere.
-  - **What it costs:** in a trial with 0.8 mm of FR4 and a board of 30 Ã— 48 mm, 3 to 4 ns were enough. That took 8 s on an RTX 5060 Ti with
-    cells of 0.8 mm, and 19 s with 0.4 mm, whose resonance was 0.3 % lower. An arm of 20 mm resonated at 2.70 GHz, and one of 24 mm
-    at 2.19 GHz.
-  - **Compare it with a measurement.** [Validation](../validation/antennas) has none of an antenna yet. Texas Instruments and others publish
-    the dimensions and the measured S11 of such antennas. Check that the board they measured is described too.
-
-  Done when a published antenna is on the list of tests, with its measured resonance and bandwidth beside ours.
+`engine/antenna_3d` has the patch and the inverted-F without a page: an `AntennaConfig` in, S11 and the far field out. The steps below build on it, in
+this order.
 
 ## Step C: the page
 
@@ -33,6 +16,11 @@ whether the antenna resonates at the right frequency and whether it matches 50 Î
   - **3D runs when the user presses Run.** The page of today starts by itself.
   - **The array is one of the types**, and keeps its live steering, which only shows for that type. Its checks against theory belong on the
     Tests page.
+  - **The inverted-F** has two shapes, `InvertedFShape`: one with a straight arm of any size, and the one of Texas Instruments, which is fixed. Offer both.
+    The size of the board belongs beside the sizes of the antenna, as its ground is part of it.
+  - **Say so if the run was too short.** It covers a fixed time from the config, which is long enough for the defaults. An antenna that is lower or
+    narrower rings longer, and then its band looks too wide. `RunToStop` in `ec_fdtd_scenarios/src/run_to_stop.rs` stops when the energy has decayed, but
+    designs can't use it where it is now.
   - **The far field is missing in the driver.** `PulsedDriver` in `visualiser_ui/src/pulsed_driver.rs` has to call
     `PulsedRun::eval_far_field` at the end of a run, without waiting for it, and give the pattern to the 3D scene.
   - **Where:** a new crate beside the other pages, `page_antenna`, as it needs `antenna_3d` and `phased_array_3d`, and two designs never depend on
@@ -54,7 +42,9 @@ whether the antenna resonates at the right frequency and whether it matches 50 Î
   within 0.5 % of its target.
 - **Gain and efficiency.** A small antenna on FR4 turns part of its power into heat, which the directivity doesn't show. The solver has the loss of
   dielectrics and copper, and the power that arrives in the far field. Where: `FarFieldResult::realized_gain_dbi` in `ec_fdtd_3d/src/ntff.rs`, which
-  nothing but Python calls, and `PatchConfig::build`, which has no loss. Done when the results have both, and the efficiency of an antenna without loss is 100 % to within 3 %.
+  nothing but Python calls, and `PatchConfig::build`, which has no loss. The inverted-F has that of its board. Done when the results have both, and the efficiency of an antenna without loss is 100 % to within 3 %.
+- **A meandered inverted-F**, which takes less of the board. Where: a shape of `InvertedFShape` in `antenna_3d/src/inverted_f.rs`. Texas Instruments
+  and NXP publish some with their sizes. Done when it has a measurement beside it like the straight one.
 - **Python.** `em_lab` has the array, but not the antennas of `antenna_3d`, which breaks a rule of the
   [Architecture](../guide/architecture#the-python-library). Done when `em_lab.antenna_3d` has every step of the pipeline, and
   `demo_patch_antenna.py` uses it instead of its own patch.

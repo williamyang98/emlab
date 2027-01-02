@@ -1,0 +1,389 @@
+//! An inverted-F antenna at the end of a board: an arm along the edge of the ground, which one leg connects to the ground
+//! and another feeds.
+//!
+//! ```text
+//!  end of the board ──────────────────────────────────
+//!   ┌──────────────────────────────────────┐
+//!   │  ┌───────┐ ┌─────────────────────────┘   arm
+//!   │  │       │ │
+//!   │  │       │ │ ◄─ feed, over a gap in the ground on top
+//!  ▓▓▓▓▓▓▓▓▓▓░░└─┘░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓  ground
+//!   ▲ leg to the ground
+//! ```
+
+use ec_fdtd_3d::{Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, Material, MeshReport, Mesher, Shape};
+use gpu_common::primitives::Axis3D;
+
+use crate::config::{FAR_FIELD_BOX, PORT, all_positive, evenly_spaced};
+
+const MM: f64 = 1e-3;
+
+/// How far the legs reach over the edge of the ground. The port is there, between the feed and the ground below it.
+const OVERLAP_M: f64 = 1.0 * MM;
+/// How far the gap for the feed cuts into the ground on top.
+const FEED_GAP_DEPTH_M: f64 = 4.0 * MM;
+
+/// A rectangle of copper on top of the board: along the edge of the ground from the outer side of the leg that is
+/// connected to it, and away from that edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CopperRect {
+    pub label: &'static str,
+    pub along_m: (f64, f64),
+    pub away_m: (f64, f64),
+}
+
+/// The copper of the antenna.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InvertedFShape {
+    /// With a straight arm and straight legs, to be given any size.
+    Straight(StraightArm),
+    /// The one that Texas Instruments published and measured, for 2.4 GHz on a board of 1 mm. Its sizes are fixed.
+    TiSwru120,
+}
+
+/// A straight arm with two straight legs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StraightArm {
+    /// From the outer side of the leg to the ground to the open end. A longer arm resonates lower.
+    pub arm_length_m: f64,
+    pub arm_width_m: f64,
+    /// From the edge of the ground to the far side of the arm. Higher is a wider band.
+    pub height_m: f64,
+    pub ground_leg_width_m: f64,
+    /// Between the two legs. It sets the impedance.
+    pub leg_gap_m: f64,
+    pub feed_width_m: f64,
+    /// Between the feed and the ground on top, on both sides.
+    pub feed_clearance_m: f64,
+}
+
+impl StraightArm {
+    /// For Bluetooth, on the board of [`InvertedFConfig::bluetooth`].
+    pub fn bluetooth() -> Self {
+        Self {
+            arm_length_m: 21.0 * MM,
+            arm_width_m: 1.5 * MM,
+            height_m: 7.0 * MM,
+            ground_leg_width_m: 1.5 * MM,
+            leg_gap_m: 3.5 * MM,
+            feed_width_m: 1.0 * MM,
+            feed_clearance_m: 0.5 * MM,
+        }
+    }
+
+    /// The sides of the feed, from the outer side of the other leg.
+    fn feed_m(&self) -> (f64, f64) {
+        let start = self.ground_leg_width_m + self.leg_gap_m;
+        (start, start + self.feed_width_m)
+    }
+}
+
+impl InvertedFShape {
+    /// From the outer side of the leg to the ground to the open end of the arm.
+    pub fn length_m(&self) -> f64 {
+        match self {
+            Self::Straight(arm) => arm.arm_length_m,
+            Self::TiSwru120 => 25.58 * MM,
+        }
+    }
+
+    /// From the edge of the ground to the far side of the arm.
+    pub fn height_m(&self) -> f64 {
+        match self {
+            Self::Straight(arm) => arm.height_m,
+            Self::TiSwru120 => 6.91 * MM,
+        }
+    }
+
+    /// The sides of the feed where it crosses the edge of the ground.
+    pub fn feed_m(&self) -> (f64, f64) {
+        match self {
+            Self::Straight(arm) => arm.feed_m(),
+            Self::TiSwru120 => (10.63 * MM, 11.09 * MM),
+        }
+    }
+
+    /// The sides of the gap in the ground on top, for the feed.
+    pub fn ground_gap_m(&self) -> (f64, f64) {
+        match self {
+            Self::Straight(arm) => {
+                let (left, right) = arm.feed_m();
+                (left - arm.feed_clearance_m, right + arm.feed_clearance_m)
+            }
+            Self::TiSwru120 => (10.18 * MM, 12.03 * MM),
+        }
+    }
+
+    /// All copper of the antenna. The legs reach over the edge of the ground.
+    pub fn copper(&self) -> Vec<CopperRect> {
+        match self {
+            Self::Straight(arm) => {
+                let underside = arm.height_m - arm.arm_width_m;
+                let rect = |label, along_m, away_m| CopperRect { label, along_m, away_m };
+                vec![
+                    rect("arm", (0.0, arm.arm_length_m), (underside, arm.height_m)),
+                    rect("ground_leg", (0.0, arm.ground_leg_width_m), (-OVERLAP_M, underside)),
+                    rect("feed", arm.feed_m(), (-OVERLAP_M, underside)),
+                ]
+            }
+            Self::TiSwru120 => ti_swru120(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let Self::Straight(arm) = self else { return Ok(()) };
+        all_positive(&[
+            ("arm_length_m", arm.arm_length_m),
+            ("arm_width_m", arm.arm_width_m),
+            ("height_m", arm.height_m),
+            ("ground_leg_width_m", arm.ground_leg_width_m),
+            ("leg_gap_m", arm.leg_gap_m),
+            ("feed_width_m", arm.feed_width_m),
+            ("feed_clearance_m", arm.feed_clearance_m),
+        ])?;
+        if arm.arm_width_m >= arm.height_m {
+            return Err("arm_width_m must be less than height_m".to_owned());
+        }
+        if arm.feed_clearance_m > arm.leg_gap_m {
+            return Err("feed_clearance_m must not exceed leg_gap_m, or the leg has no ground to connect to".to_owned());
+        }
+        if arm.feed_m().1 > arm.arm_length_m {
+            return Err("arm_length_m must reach past the feed".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Table 1-1 and Figure 1-1 of Texas Instruments' application report SWRU120D, "2.4-GHz Inverted F Antenna". The names of
+/// the sizes are theirs.
+fn ti_swru120() -> Vec<CopperRect> {
+    let (h1, h2, h3, h4, h5, h6, h7) = (5.70, 0.74, 1.29, 2.21, 0.66, 1.21, 0.80);
+    let (l1, l2, l3, l4, l5, l7, l8, w1, w2) = (25.58, 16.40, 2.18, 4.80, 1.00, 3.20, 0.45, 1.21, 0.46);
+    let top = h1 + w1;
+    // The bar along the ground, the block that the feed ends in, and the stub between that and the arm
+    let bar = (h2, h2 + h3);
+    let block = (bar.1 + h5, bar.1 + h5 + h6);
+    let (block_left, block_right) = (l3 + l4, l3 + l4 + l7);
+    let feed = (block_right + l8, block_right + l8 + w2);
+    let rect = |label, along: (f64, f64), away: (f64, f64)| CopperRect {
+        label,
+        along_m: (along.0 * MM, along.1 * MM),
+        away_m: (away.0 * MM, away.1 * MM),
+    };
+    vec![
+        rect("arm", (0.0, l1), (h1, top)),
+        rect("arm_start", (0.0, l1 - l2), (top - h4, h1)),
+        rect("side", (0.0, l3), (bar.1, top - h4)),
+        rect("bar", (0.0, block_right), bar),
+        rect("stub", (l3 + l4 + l5, l1 - l2), (block.1, block.1 + h7)),
+        rect("feed_block", (block_left, block_right), block),
+        // The original has a slanted piece instead of this corner, whose size isn't in the table
+        rect("feed_bend", (block_right, feed.1), (block.0, block.0 + w2)),
+        rect("feed", feed, (-OVERLAP_M / MM, block.0)),
+        // In the original two tabs with 0.8 mm between them, whose sizes aren't in the table either
+        rect("ground_leg", (block_left, block_right), (-OVERLAP_M / MM, h2)),
+    ]
+}
+
+/// An inverted-F at the end of a board that has ground on both sides, and how it is simulated. The antenna needs its
+/// ground: a board of another size changes the match and the resonance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InvertedFConfig {
+    pub shape: InvertedFShape,
+    /// What the antenna is meant for. S11 is given around it, and the far field is recorded near it.
+    pub target_hz: f64,
+
+    /// Of the board.
+    pub epsilon_r: f64,
+    pub loss_tangent: f64,
+    pub board_thickness_m: f64,
+    /// Along the arm.
+    pub board_width_m: f64,
+    /// The rest of the board up to the antenna. The ground fills all of it.
+    pub ground_length_m: f64,
+    /// Between the side of the board and the leg to the ground.
+    pub side_gap_m: f64,
+    /// Between the arm and the end of the board.
+    pub end_gap_m: f64,
+
+    /// Largest cells on the board.
+    pub resolution_m: f64,
+    /// Width of the cells that hold an edge of the copper. Narrow copper and narrow gaps get smaller ones. The
+    /// smallest cells set the time step.
+    pub edge_cell_m: f64,
+    pub pml_cells: usize,
+    /// Cells between the absorbing layer and the far-field box.
+    pub ntff_pml_margin: usize,
+    pub z_ref_ohms: f64,
+    pub f_max_hz: f64,
+    /// Simulated time a run covers (seconds). If it is too short, the antenna still rings at the end.
+    pub run_duration_s: f64,
+}
+
+impl Default for InvertedFConfig {
+    fn default() -> Self {
+        Self::bluetooth()
+    }
+}
+
+impl InvertedFConfig {
+    /// A straight one for Bluetooth, on a board of FR4 that is 1.6 mm thick and 35 mm wide.
+    pub fn bluetooth() -> Self {
+        Self {
+            shape: InvertedFShape::Straight(StraightArm::bluetooth()),
+            target_hz: 2.44e9,
+            epsilon_r: 4.4,
+            loss_tangent: 0.02,
+            board_thickness_m: 1.6 * MM,
+            board_width_m: 35.0 * MM,
+            ground_length_m: 50.0 * MM,
+            side_gap_m: 2.0 * MM,
+            end_gap_m: 1.0 * MM,
+            resolution_m: 0.8 * MM,
+            edge_cell_m: 0.2 * MM,
+            pml_cells: 8,
+            ntff_pml_margin: 2,
+            z_ref_ohms: 50.0,
+            f_max_hz: 4.0e9,
+            run_duration_s: 3.0e-9,
+        }
+    }
+
+    /// The published antenna on the board it was measured on. What is known about that board is in
+    /// `data/measured/ti_inverted_f`.
+    pub fn ti_cc2430db() -> Self {
+        Self {
+            shape: InvertedFShape::TiSwru120,
+            board_thickness_m: 1.0 * MM,
+            board_width_m: 47.8 * MM,
+            ground_length_m: 89.8 * MM,
+            side_gap_m: 2.6 * MM,
+            end_gap_m: 0.61 * MM,
+            ..Self::bluetooth()
+        }
+    }
+
+    /// From the ground's far end to the end of the board with the antenna.
+    pub fn board_length_m(&self) -> f64 {
+        self.ground_length_m + self.shape.height_m() + self.end_gap_m
+    }
+
+    /// The frequencies S11 is given for.
+    pub fn band_hz(&self) -> (f64, f64) {
+        (0.7 * self.target_hz, 1.4 * self.target_hz)
+    }
+
+    /// 17 far-field frequencies within 20 % of [`Self::target_hz`].
+    pub fn far_field_freqs_hz(&self) -> Vec<f64> {
+        evenly_spaced(0.8 * self.target_hz, 1.2 * self.target_hz, 17)
+    }
+
+    pub(crate) fn port_center_m(&self) -> [f64; 3] {
+        let (left, right) = self.shape.feed_m();
+        [
+            self.side_gap_m + 0.5 * (left + right),
+            self.ground_length_m - OVERLAP_M,
+            0.5 * self.board_thickness_m,
+        ]
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        all_positive(&[
+            ("target_hz", self.target_hz),
+            ("board_thickness_m", self.board_thickness_m),
+            ("board_width_m", self.board_width_m),
+            ("ground_length_m", self.ground_length_m),
+            ("side_gap_m", self.side_gap_m),
+            ("end_gap_m", self.end_gap_m),
+            ("resolution_m", self.resolution_m),
+            ("edge_cell_m", self.edge_cell_m),
+            ("z_ref_ohms", self.z_ref_ohms),
+            ("f_max_hz", self.f_max_hz),
+            ("run_duration_s", self.run_duration_s),
+        ])?;
+        self.shape.validate()?;
+        if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
+            return Err("epsilon_r must be >= 1.0".to_owned());
+        }
+        if !self.loss_tangent.is_finite() || self.loss_tangent < 0.0 {
+            return Err("loss_tangent must not be negative".to_owned());
+        }
+        if self.band_hz().1 > self.f_max_hz {
+            return Err("f_max_hz must be at least 1.4 times target_hz".to_owned());
+        }
+        if self.side_gap_m + self.shape.length_m() > self.board_width_m {
+            return Err("the antenna is longer than the board is wide".to_owned());
+        }
+        if self.ground_length_m <= FEED_GAP_DEPTH_M {
+            return Err(format!("ground_length_m must be more than {FEED_GAP_DEPTH_M}"));
+        }
+        Ok(())
+    }
+
+    /// The antenna in metres, with the arm along `x` and its end of the board at the largest `y`. The ground is a sheet
+    /// below the board at `z = 0` and one on top, connected along their edge near the antenna. A port between the feed
+    /// and the ground below drives the antenna, 1 mm into the ground.
+    ///
+    /// Its labels are in [`AntennaConfig::build`](crate::AntennaConfig::build).
+    pub fn build(&self) -> Result<ContinuousScene, String> {
+        gpu_common::profile_scope!("InvertedFConfig::build");
+        self.validate()?;
+        let (width, edge, h) = (self.board_width_m, self.ground_length_m, self.board_thickness_m);
+        let on_board = |(from, to): (f64, f64)| (self.side_gap_m + from, self.side_gap_m + to);
+        let (gap_left, gap_right) = on_board(self.shape.ground_gap_m());
+
+        let mut scene = ContinuousScene::new();
+        let board = Material::dielectric("Board", self.epsilon_r as f32, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45])
+            .with_loss_tangent(self.loss_tangent as f32);
+        let id = scene.add(board, Shape::cuboid([0.0; 3], [width, self.board_length_m(), h]));
+        scene.label(id, "substrate");
+        let id = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, width), (0.0, edge)));
+        scene.label(id, "ground");
+
+        let gap_end = edge - FEED_GAP_DEPTH_M;
+        for (label, x, end) in [
+            ("ground_top_left", (0.0, gap_left), edge),
+            ("ground_top_feed", (gap_left, gap_right), gap_end),
+            ("ground_top_right", (gap_right, width), edge),
+        ] {
+            let id = scene.add(Material::pec(), Shape::sheet_xy(h, x, (0.0, end)));
+            scene.label(id, label);
+            let vias = scene.add_short(Aabb::cuboid([x.0, end, 0.0], [x.1, end, h]), Axis3D::Z);
+            scene.label(vias, format!("{label}_vias"));
+        }
+        for rect in self.shape.copper() {
+            let away = (edge + rect.away_m.0, edge + rect.away_m.1);
+            let id = scene.add(Material::pec(), Shape::sheet_xy(h, on_board(rect.along_m), away));
+            scene.label(id, rect.label);
+        }
+
+        let (left, right) = on_board(self.shape.feed_m());
+        let at = edge - OVERLAP_M;
+        let port = scene.add_port(Aabb::cuboid([left, at, 0.0], [right, at, h]), Axis3D::Z, self.z_ref_ohms);
+        scene.label(port, PORT);
+        let far_field = scene.add_far_field(FarFieldRegion::Inset(self.ntff_pml_margin), self.far_field_freqs_hz());
+        scene.label(far_field, FAR_FIELD_BOX);
+        Ok(scene)
+    }
+
+    /// Cells of `resolution_m` or less on the board, and air around it that is at least a quarter wavelength deep at the
+    /// lowest far-field frequency. The edges of the copper get cells by the thirds rule (@pitfall(PIT-007)).
+    pub fn mesher(&self) -> Mesher {
+        Mesher::new(self.f_max_hz)
+            .min_frequency(self.far_field_freqs_hz()[0])
+            .resolution(self.resolution_m)
+            .min_cell(0.1 * self.edge_cell_m)
+            .pml(self.pml_cells)
+            .quarter_wave_padding(true)
+            .thirds_rule(true)
+            .thirds_edge(self.edge_cell_m)
+    }
+
+    /// [`Self::build`], meshed by [`Self::mesher`].
+    pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("InvertedFConfig::mesh");
+        let scene = self.build()?;
+        let (discrete, report) = self.mesher().mesh(&scene)?;
+        Ok((scene, discrete, report))
+    }
+}

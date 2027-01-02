@@ -1,0 +1,121 @@
+//! [`AntennaConfig`]: any of the antennas. What a run needs to know is the same for all of them.
+
+use ec_fdtd_3d::{ContinuousScene, DiscreteScene, MeshReport, Mesher};
+
+use crate::{InvertedFConfig, PatchConfig};
+
+/// The label of the port that S11 is measured at.
+pub(crate) const PORT: &str = "port1";
+/// The label of the source, if the port has none of its own.
+pub(crate) const SOURCE: &str = "port1_norton";
+/// The label of the box that records the far field.
+pub(crate) const FAR_FIELD_BOX: &str = "huygens_box";
+
+/// An antenna with the board it is on, and how it is simulated.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AntennaConfig {
+    Patch(PatchConfig),
+    InvertedF(InvertedFConfig),
+}
+
+impl From<PatchConfig> for AntennaConfig {
+    fn from(config: PatchConfig) -> Self {
+        Self::Patch(config)
+    }
+}
+
+impl From<InvertedFConfig> for AntennaConfig {
+    fn from(config: InvertedFConfig) -> Self {
+        Self::InvertedF(config)
+    }
+}
+
+impl AntennaConfig {
+    /// The antenna in metres. [`AntennaSimulation`](crate::AntennaSimulation) finds what it needs by these labels:
+    /// - The port that S11 is measured at: `"port1"`. It is a lumped port with its own source, or a plane on a line
+    /// - The source, for a plane on a line: `"port1_norton"`
+    /// - The far-field box: `"huygens_box"`
+    pub fn build(&self) -> Result<ContinuousScene, String> {
+        match self {
+            Self::Patch(config) => config.build(),
+            Self::InvertedF(config) => config.build(),
+        }
+    }
+
+    pub fn mesher(&self) -> Mesher {
+        match self {
+            Self::Patch(config) => config.mesher(),
+            Self::InvertedF(config) => config.mesher(),
+        }
+    }
+
+    /// [`Self::build`], meshed by [`Self::mesher`].
+    pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("AntennaConfig::mesh");
+        let scene = self.build()?;
+        let (discrete, report) = self.mesher().mesh(&scene)?;
+        Ok((scene, discrete, report))
+    }
+
+    /// Where it should resonate: by a formula for a patch, and the frequency it is meant for otherwise.
+    pub fn expected_resonance_hz(&self) -> f64 {
+        match self {
+            Self::Patch(config) => config.estimated_resonance_hz(),
+            Self::InvertedF(config) => config.target_hz,
+        }
+    }
+
+    /// The frequencies S11 is given for.
+    pub fn band_hz(&self) -> (f64, f64) {
+        match self {
+            Self::Patch(config) => config.band_hz(),
+            Self::InvertedF(config) => config.band_hz(),
+        }
+    }
+
+    /// The highest frequency that the pulse and the mesh are made for.
+    pub fn f_max_hz(&self) -> f64 {
+        match self {
+            Self::Patch(config) => config.f_max_hz,
+            Self::InvertedF(config) => config.f_max_hz,
+        }
+    }
+
+    /// What S11 is relative to.
+    pub fn z_ref_ohms(&self) -> f64 {
+        match self {
+            Self::Patch(config) => config.z_ref_ohms,
+            Self::InvertedF(config) => config.z_ref_ohms,
+        }
+    }
+
+    /// The simulated time that a run covers.
+    pub fn run_duration_s(&self) -> f64 {
+        match self {
+            Self::Patch(config) => config.run_duration_s,
+            Self::InvertedF(config) => config.run_duration_s,
+        }
+    }
+
+    /// The middle of the port, halfway up the board.
+    pub fn port_center_m(&self) -> [f64; 3] {
+        match self {
+            Self::Patch(config) => config.port_center_m(),
+            Self::InvertedF(config) => config.port_center_m(),
+        }
+    }
+}
+
+/// An error that names the first of `values` that isn't a positive number.
+pub(crate) fn all_positive(values: &[(&str, f64)]) -> Result<(), String> {
+    match values.iter().find(|(_, v)| !v.is_finite() || *v <= 0.0) {
+        Some((name, v)) => Err(format!("{name} must be finite and positive (got {v})")),
+        None => Ok(()),
+    }
+}
+
+/// `count` frequencies from `lowest` to `highest`.
+pub(crate) fn evenly_spaced(lowest: f64, highest: f64, count: usize) -> Vec<f64> {
+    let step = (highest - lowest) / (count - 1) as f64;
+    (0..count).map(|k| lowest + step * k as f64).collect()
+}

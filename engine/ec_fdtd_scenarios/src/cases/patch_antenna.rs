@@ -9,60 +9,16 @@
 //! - Exact broadside directivity (`5.0 .. 9.5 dBi`), front-to-back ratio (`>= 8.0 dB`), and
 //!   E/H-plane half-power beamwidths from the 6-face GPU NTFF Huygens-box probe
 
-use antenna_3d::{AntennaRun, AntennaSimulation, CUT_HALF_SAMPLES, PatchConfig, SPHERE_N_PHI, SPHERE_N_THETA};
-use ec_fdtd_3d::{FarFieldResult, FarFieldTicket, NtffProbeHandle, ProbeHandle, PulsedRun, Simulation, SourceHandle};
+use antenna_3d::{AntennaRun, AntennaSimulation, CUT_HALF_SAMPLES, PatchConfig};
+use ec_fdtd_3d::{PulsedRun as _, Simulation};
 use gpu_common::GpuStream;
 
 use crate::{
     ComparedWith, CompiledScene, StopRule, Tier,
-    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
-    report::{
-        InfoRow, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D,
-    },
+    antenna_run,
+    family::{Cx, Expect, Pending, ScenarioFamily, Variant},
+    report::{InfoRow, PlotData, PlotSeries, PolarPlotData, RadiationPattern3D},
 };
-
-impl LiveRun for AntennaRun {
-    fn pulse_duration_s(&self, _dt: f64) -> Option<f64> {
-        Some(AntennaRun::pulse_duration_s(self))
-    }
-
-    fn suggested_z_slice(&self) -> usize {
-        self.substrate_z_mid
-    }
-
-    fn recommended_steps(&self) -> usize {
-        self.total_steps()
-    }
-
-    fn sources(&self) -> &[SourceHandle] {
-        PulsedRun::sources(self)
-    }
-
-    fn probes(&self) -> Vec<&ProbeHandle> {
-        PulsedRun::probes(self)
-    }
-
-    fn ntff_probes(&self) -> Vec<&NtffProbeHandle> {
-        self.far_field_boxes()
-    }
-
-    fn enqueue_ntff_eval(&self, sim: &mut Simulation) -> Vec<FarFieldTicket> {
-        self.eval_far_field(sim).unwrap_or_default()
-    }
-
-    fn on_ntff_eval_ready(&self, results: Vec<FarFieldResult>) {
-        self.set_far_field(results);
-    }
-
-    fn on_reset(&self) {
-        self.set_far_field(Vec::new());
-    }
-
-    fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
-        PulsedRun::source_sample(self, step, source_idx)
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // The family: its variant, what it measures and expects, its plots and editor.
@@ -226,7 +182,7 @@ impl ScenarioFamily for PatchAntenna {
         let mut m = PatchAntennaMeasured {
             f_res_ghz: resonance.freq_hz * 1e-9,
             s11_min_db: resonance.s11_db,
-            bandwidth_10db_mhz: resonance.bandwidth_hz.map(|hz| hz * 1e-6),
+            bandwidth_10db_mhz: resonance.bandwidth_hz().map(|hz| hz * 1e-6),
             s11_db: results.s11_db(),
             freqs_ghz: results.freqs_hz.iter().map(|f| f * 1e-9).collect(),
             v_port: results.port_voltage_v,
@@ -247,9 +203,9 @@ impl ScenarioFamily for PatchAntenna {
             [m.hpbw_e_deg, m.hpbw_h_deg] = far_field.beamwidths_deg();
             m.radiated_power_w = far_field.radiated_power();
             m.ntff_ghz = far_field.freq_hz() * 1e-9;
-            m.cut_theta_deg = far_field.e_plane.theta_rad[..CUT_HALF_SAMPLES].iter().map(|t| t.to_degrees()).collect();
-            m.e_plane_dbi = first_half(&far_field.e_plane.directivity_dbi);
-            m.h_plane_dbi = first_half(&far_field.h_plane.directivity_dbi);
+            m.cut_theta_deg = far_field.xz_plane.theta_rad[..CUT_HALF_SAMPLES].iter().map(|t| t.to_degrees()).collect();
+            m.e_plane_dbi = first_half(&far_field.xz_plane.directivity_dbi);
+            m.h_plane_dbi = first_half(&far_field.yz_plane.directivity_dbi);
         }
         Ok(m)
     }
@@ -264,86 +220,28 @@ impl ScenarioFamily for PatchAntenna {
         let Some(m) = measured else {
             return plots;
         };
-        let zip = |x: &[f64], y: &[f64]| -> Vec<[f64; 2]> {
-            x.iter().zip(y.iter()).map(|(&a, &b)| [a, b]).collect()
-        };
-        plots.push(PlotData {
-            title: "Input Return Loss |S11(f)|".to_owned(),
-            x_label: "Frequency (GHz)".to_owned(),
-            y_label: "|S11| (dB)".to_owned(),
-            series: vec![
-                PlotSeries::solid("|S11| FDTD", zip(&m.freqs_ghz, &m.s11_db)),
-                PlotSeries::dashed(
-                    "-10 dB Match",
-                    m.freqs_ghz.iter().map(|&f| [f, -10.0]).collect(),
-                ),
-            ],
-        });
+        plots.push(antenna_run::s11_plot(&m.freqs_ghz, &m.s11_db, Vec::new()));
         if !m.cut_theta_deg.is_empty() {
             plots.push(PlotData {
                 title: format!("Far-Field Directivity @ {:.2} GHz (GPU NTFF)", m.ntff_ghz),
                 x_label: "Elevation Angle θ (deg)".to_owned(),
                 y_label: "Directivity (dBi)".to_owned(),
                 series: vec![
-                    PlotSeries::solid("E-Plane (φ=0°)", zip(&m.cut_theta_deg, &m.e_plane_dbi)),
-                    PlotSeries::dashed("H-Plane (φ=90°)", zip(&m.cut_theta_deg, &m.h_plane_dbi)),
+                    PlotSeries::solid("E-Plane (φ=0°)", antenna_run::zip(&m.cut_theta_deg, &m.e_plane_dbi)),
+                    PlotSeries::dashed("H-Plane (φ=90°)", antenna_run::zip(&m.cut_theta_deg, &m.h_plane_dbi)),
                 ],
             });
         }
-        plots.push(PlotData {
-            title: "Port 1 Voltage Ring-Down V1(t)".to_owned(),
-            x_label: "Time (ns)".to_owned(),
-            y_label: "Voltage (V)".to_owned(),
-            series: vec![PlotSeries::solid(
-                "V1(t)",
-                m.v_port
-                    .iter()
-                    .enumerate()
-                    .map(|(n, &v)| [(n as f64) * cx.dt * 1e9, v])
-                    .collect(),
-            )],
-        });
+        plots.push(antenna_run::ring_down_plot(&m.v_port, cx.dt));
         plots
     }
 
     fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
-        let Some(far_field) = cx.run.far_field() else {
-            return Vec::new();
-        };
-        let to_polar = |res: &FarFieldResult| -> Vec<[f64; 2]> {
-            let n = res.directivity_dbi.len();
-            let step = 360.0 / ((n - 1) as f64);
-            res.directivity_dbi
-                .iter()
-                .enumerate()
-                .map(|(i, &d)| [(i as f64) * step, d])
-                .collect()
-        };
-        vec![PolarPlotData {
-            title: format!("Polar Radiation Pattern @ {:.2} GHz", far_field.freq_hz() * 1e-9),
-            unit_label: "dBi".to_owned(),
-            floor_db: -30.0,
-            ceil_db: None,
-            series: vec![
-                PolarPlotSeries::solid("E-Plane (XZ, φ=0°/180°)", to_polar(&far_field.e_plane)),
-                PolarPlotSeries::dashed("H-Plane (YZ, φ=90°/270°)", to_polar(&far_field.h_plane)),
-            ],
-        }]
+        antenna_run::polar_plots(cx.run, ["E-Plane (XZ, φ=0°/180°)", "H-Plane (YZ, φ=90°/270°)"])
     }
 
     fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
-        let sphere = cx.run.far_field()?.sphere;
-        Some(RadiationPattern3D {
-            title: format!("Patch Antenna 3D Lobe @ {:.2} GHz", sphere.freqs_hz[0] * 1e-9),
-            freq_hz: sphere.freqs_hz[0],
-            n_theta: SPHERE_N_THETA,
-            n_phi: SPHERE_N_PHI,
-            theta_rad: sphere.theta_rad.iter().copied().step_by(SPHERE_N_PHI).collect(),
-            phi_rad: sphere.phi_rad[..SPHERE_N_PHI].to_vec(),
-            directivity_dbi: sphere.directivity_dbi,
-            radiated_power_w: sphere.radiated_power[0],
-            origin: Some(cx.run.far_field_box().center_cells()),
-        })
+        antenna_run::radiation_pattern_3d(cx.run, "Patch Antenna")
     }
 
     fn summary(cx: Cx<'_, Self>, m: &PatchAntennaMeasured) -> String {

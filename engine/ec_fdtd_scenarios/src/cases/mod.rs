@@ -3,6 +3,7 @@ pub mod coax_line;
 pub mod coax_via;
 pub mod coupled_microstrip;
 pub mod cpml_line;
+pub mod inverted_f_antenna;
 pub mod lumped_circuits;
 pub mod lumped_load;
 pub mod metal_box;

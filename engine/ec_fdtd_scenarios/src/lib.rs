@@ -32,6 +32,7 @@
 //! - `tests/microstrip_geometry.rs` checks scene `LinePort`s against hand-indexed
 //!   `MicrostripPortSpec`s on the graded grid.
 
+mod antenna_run;
 pub mod cases;
 #[cfg(feature = "ui")]
 mod editors;
@@ -55,7 +56,8 @@ use ec_fdtd_3d::{
 
 use crate::{
     cases::{
-        basic, coax_line, coax_via, coax_via::CoaxViaPoint, coupled_microstrip, cpml_line, lumped_circuits,
+        basic, coax_line, coax_via, coax_via::CoaxViaPoint, coupled_microstrip, cpml_line, inverted_f_antenna,
+        lumped_circuits,
         lumped_load, metal_box, microstrip_z0, patch_antenna, planar_phased_array,
         slot_antenna, stepped_sparams, stripline, terminated_line,
         terminated_line::MeshConvergencePoint,
@@ -276,6 +278,7 @@ pub enum ScenarioId {
     PlanarArrayBroadside,
     PlanarArraySteered30x45,
     PatchAntenna10Ghz,
+    InvertedFAntenna2p4Ghz,
     SlotAntenna10Ghz,
     MeshConvergenceGraded,
     MeshConvergenceFiner,
@@ -309,7 +312,7 @@ pub enum ScenarioId {
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 61] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -340,6 +343,7 @@ impl ScenarioId {
         Self::PlanarArrayBroadside,
         Self::PlanarArraySteered30x45,
         Self::PatchAntenna10Ghz,
+        Self::InvertedFAntenna2p4Ghz,
         Self::SlotAntenna10Ghz,
         Self::MeshConvergenceGraded,
         Self::MeshConvergenceFiner,
@@ -406,6 +410,7 @@ impl ScenarioId {
             Self::PlanarArrayBroadside => &planar_phased_array::PLANAR_BROADSIDE,
             Self::PlanarArraySteered30x45 => &planar_phased_array::PLANAR_STEERED_30X45,
             Self::PatchAntenna10Ghz => &patch_antenna::PATCH_10GHZ,
+            Self::InvertedFAntenna2p4Ghz => &inverted_f_antenna::TI_2_4GHZ,
             Self::SlotAntenna10Ghz => &slot_antenna::SLOT_10GHZ,
             Self::MeshConvergenceGraded => &terminated_line::GRADED,
             Self::MeshConvergenceFiner => &terminated_line::FINER,
@@ -813,6 +818,7 @@ mod registry_tests {
             ScenarioId::PecSheet85OhmFr4,
             ScenarioId::SteppedImpedanceSParams,
             ScenarioId::PatchAntenna10Ghz,
+            ScenarioId::InvertedFAntenna2p4Ghz,
             ScenarioId::SlotAntenna10Ghz,
         ] {
             assert!(decays(id), "{id:?}");
@@ -836,6 +842,7 @@ mod registry_tests {
             .chain(entries::<lumped_circuits::LumpedLc>())
             .chain(entries::<planar_phased_array::PlanarPhasedArray>())
             .chain(entries::<patch_antenna::PatchAntenna>())
+            .chain(entries::<inverted_f_antenna::InvertedFAntenna>())
             .chain(entries::<slot_antenna::SlotAntenna>())
             .chain(entries::<terminated_line::MeshConvergence>())
             .chain(entries::<coax_via::CoaxVia>())

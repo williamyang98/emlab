@@ -3,7 +3,7 @@
 use ec_fdtd_3d::{FarFieldResult, MeshSummary};
 use rf_math::{Complex64, compute_port_spectrum};
 
-use crate::PatchConfig;
+use crate::AntennaConfig;
 
 /// Directions in each half of a cut, from straight up to straight down.
 pub const CUT_HALF_SAMPLES: usize = 181;
@@ -15,8 +15,8 @@ pub const SPHERE_N_PHI: usize = 97;
 const S11_FLOOR_DB: f64 = -45.0;
 /// An antenna is matched where its S11 is below this (dB).
 const MATCHED_DB: f64 = -10.0;
-/// Largest distance between the frequencies, well inside the patch's ~0.3 GHz resonance.
-const S11_BIN_HZ: f64 = 25.0e6;
+/// Largest distance between the frequencies, as a part of the resonance. Even a narrow band is some 2 % wide.
+const S11_BIN: f64 = 1.0 / 420.0;
 /// Fewer samples than this say nothing yet.
 const MIN_SAMPLES: usize = 32;
 
@@ -25,25 +25,31 @@ const MIN_SAMPLES: usize = 32;
 pub struct Resonance {
     pub freq_hz: f64,
     pub s11_db: f64,
-    /// The band around it in which S11 is below -10 dB. `None` if it isn't that low, or still is at the end of the
-    /// frequencies.
-    pub bandwidth_hz: Option<f64>,
+    /// The ends of the band around it in which S11 is below -10 dB. `None` if it isn't that low, or still is at the end
+    /// of the frequencies.
+    pub band_hz: Option<(f64, f64)>,
+}
+
+impl Resonance {
+    pub fn bandwidth_hz(&self) -> Option<f64> {
+        self.band_hz.map(|(lowest, highest)| highest - lowest)
+    }
 }
 
 /// What a run has measured so far.
 #[derive(Clone, Debug)]
 pub struct AntennaResults {
     pub mesh: MeshSummary,
-    /// Whether the run has covered [`PatchConfig::run_duration_s`]. Before that, the curves still change.
+    /// Whether the run has covered [`AntennaConfig::run_duration_s`]. Before that, the curves still change.
     pub complete: bool,
     /// The voltage and the current into the antenna at its port, a sample for each step of [`MeshSummary::dt_s`].
     pub port_voltage_v: Vec<f64>,
     pub port_current_a: Vec<f64>,
-    /// The frequencies of [`Self::s11`] and [`Self::z_in_ohms`], in [`PatchConfig::band_hz`]. Empty at the start of a run.
+    /// The frequencies of [`Self::s11`] and [`Self::z_in_ohms`], in [`AntennaConfig::band_hz`]. Empty at the start of a run.
     pub freqs_hz: Vec<f64>,
-    /// At the port, which for a patch is halfway along its feed.
+    /// At the port. For a patch that is halfway along its feed, and for an inverted-F where the feed meets the ground.
     pub s11: Vec<Complex64>,
-    /// At the port too. The rest of the feed turns it, unless the antenna is matched.
+    /// At the port too. The rest of a patch's feed turns it, unless the antenna is matched.
     pub z_in_ohms: Vec<Complex64>,
     /// At the recorded frequency nearest to the resonance. `None` until it has been evaluated at the end of a run.
     pub far_field: Option<AntennaFarField>,
@@ -52,7 +58,7 @@ pub struct AntennaResults {
 impl AntennaResults {
     /// The results from the samples of the port.
     pub(crate) fn new(
-        config: &PatchConfig,
+        config: &AntennaConfig,
         mesh: MeshSummary,
         complete: bool,
         (port_voltage_v, port_current_a): (Vec<f64>, Vec<f64>),
@@ -74,13 +80,41 @@ impl AntennaResults {
         Some(Resonance {
             freq_hz: self.freqs_hz[at],
             s11_db: lowest_db,
-            bandwidth_hz: matched_band_hz(&self.freqs_hz, &s11_db, at),
+            band_hz: matched_band_hz(&self.freqs_hz, &s11_db, at),
         })
+    }
+
+    /// The highest S11 between two frequencies (dB), which says if an antenna covers a band. `None` if they aren't both
+    /// in [`AntennaConfig::band_hz`].
+    pub fn worst_s11_db(&self, lowest_hz: f64, highest_hz: f64) -> Option<f64> {
+        worst_between(&self.freqs_hz, &self.s11_db(), lowest_hz, highest_hz)
     }
 }
 
+/// The highest of `s11_db` between two frequencies. `None` if they aren't both within `freqs_hz`.
+fn worst_between(freqs_hz: &[f64], s11_db: &[f64], lowest_hz: f64, highest_hz: f64) -> Option<f64> {
+    if lowest_hz > highest_hz || lowest_hz < *freqs_hz.first()? || highest_hz > *freqs_hz.last()? {
+        return None;
+    }
+    let inside = freqs_hz.iter().zip(s11_db).filter(|(f, _)| (lowest_hz..=highest_hz).contains(*f));
+    let ends = [lowest_hz, highest_hz].map(|f| interpolated(freqs_hz, s11_db, f));
+    Some(inside.map(|(_, db)| *db).chain(ends).fold(f64::NEG_INFINITY, f64::max))
+}
+
+/// `values` at `freq_hz`, which has to be one of `freqs_hz` or between two of them.
+fn interpolated(freqs_hz: &[f64], values: &[f64], freq_hz: f64) -> f64 {
+    let next = freqs_hz.partition_point(|f| *f < freq_hz).clamp(1, freqs_hz.len() - 1);
+    let part = (freq_hz - freqs_hz[next - 1]) / (freqs_hz[next] - freqs_hz[next - 1]);
+    values[next - 1] + part * (values[next] - values[next - 1])
+}
+
 /// The frequencies in the band of `config`, with S11 and the impedance there.
-fn match_at_port(config: &PatchConfig, dt: f64, v_t: &[f64], i_t: &[f64]) -> (Vec<f64>, Vec<Complex64>, Vec<Complex64>) {
+fn match_at_port(
+    config: &AntennaConfig,
+    dt: f64,
+    v_t: &[f64],
+    i_t: &[f64],
+) -> (Vec<f64>, Vec<Complex64>, Vec<Complex64>) {
     let (mut freqs, mut s11, mut z_in) = (Vec::new(), Vec::new(), Vec::new());
     if v_t.len() < MIN_SAMPLES {
         return (freqs, s11, z_in);
@@ -89,18 +123,19 @@ fn match_at_port(config: &PatchConfig, dt: f64, v_t: &[f64], i_t: &[f64]) -> (Ve
     // length gets coarser as the mesh gets finer and can step over the resonance. A live
     // page re-reads this as samples arrive, so thin the record to 8 samples per period at
     // `f_max` first, far above anything in the pulse, to keep the FFT short.
-    let stride = ((1.0 / (8.0 * config.f_max_hz * dt)) as usize).max(1);
+    let stride = ((1.0 / (8.0 * config.f_max_hz() * dt)) as usize).max(1);
     let thin = |x: &[f64]| x.iter().copied().step_by(stride).collect::<Vec<f64>>();
-    let min_nfft = (1.0 / (stride as f64 * dt * S11_BIN_HZ)).ceil() as usize;
+    let min_nfft = (1.0 / (stride as f64 * dt * S11_BIN * config.expected_resonance_hz())).ceil() as usize;
     let (all_freqs, v_f, i_f) = compute_port_spectrum(&thin(v_t), &thin(i_t), dt, stride, min_nfft);
 
     let (lowest, highest) = config.band_hz();
+    let z_ref = config.z_ref_ohms();
     for ((f, v), i) in all_freqs.into_iter().zip(v_f).zip(i_f) {
         if f < lowest || f > highest {
             continue;
         }
-        let incident = v + i.scale(config.z_ref_ohms);
-        let reflected = v - i.scale(config.z_ref_ohms);
+        let incident = v + i.scale(z_ref);
+        let reflected = v - i.scale(z_ref);
         freqs.push(f);
         // Without a signal, nothing is known to go in
         s11.push(if incident.norm() > 1e-30 { reflected / incident } else { Complex64::ONE });
@@ -109,8 +144,8 @@ fn match_at_port(config: &PatchConfig, dt: f64, v_t: &[f64], i_t: &[f64]) -> (Ve
     (freqs, s11, z_in)
 }
 
-/// How wide the band around `at` is in which `s11_db` is below -10 dB.
-fn matched_band_hz(freqs_hz: &[f64], s11_db: &[f64], at: usize) -> Option<f64> {
+/// The ends of the band around `at` in which `s11_db` is below -10 dB.
+fn matched_band_hz(freqs_hz: &[f64], s11_db: &[f64], at: usize) -> Option<(f64, f64)> {
     if s11_db[at] >= MATCHED_DB {
         return None;
     }
@@ -121,17 +156,19 @@ fn matched_band_hz(freqs_hz: &[f64], s11_db: &[f64], at: usize) -> Option<f64> {
     };
     let lower = (1..=at).rev().find(|&i| s11_db[i - 1] > MATCHED_DB).map(|i| crossing(i - 1, i))?;
     let upper = (at + 1..s11_db.len()).find(|&i| s11_db[i] > MATCHED_DB).map(|i| crossing(i, i - 1))?;
-    Some(upper - lower)
+    Some((lower, upper))
 }
 
 /// The far field at one frequency.
 #[derive(Clone, Debug)]
 pub struct AntennaFarField {
-    /// Once round over `z`, along the feed (`phi = 0°`, then `180°`), as
-    /// [`Simulation::eval_ntff_full_phi_cut`](ec_fdtd_3d::Simulation::eval_ntff_full_phi_cut) orders it.
-    pub e_plane: FarFieldResult,
-    /// The same across the feed (`phi = 90°`, then `270°`).
-    pub h_plane: FarFieldResult,
+    /// Once round from straight up, over `x` (`phi = 0°`, then `180°`), as
+    /// [`Simulation::eval_ntff_full_phi_cut`](ec_fdtd_3d::Simulation::eval_ntff_full_phi_cut) orders it. This is the
+    /// E plane of a patch, and holds the arm of an inverted-F.
+    pub xz_plane: FarFieldResult,
+    /// The same over `y` (`phi = 90°`, then `270°`). This is the H plane of a patch, and goes along the board of an
+    /// inverted-F.
+    pub yz_plane: FarFieldResult,
     /// [`SPHERE_N_THETA`] rows of [`SPHERE_N_PHI`] directions.
     pub sphere: FarFieldResult,
 }
@@ -139,8 +176,8 @@ pub struct AntennaFarField {
 impl AntennaFarField {
     /// From the evaluations that a run queues, in their order. `None` if there aren't three.
     pub(crate) fn new(evaluated: Vec<FarFieldResult>) -> Option<Self> {
-        let [e_plane, h_plane, sphere] = <[FarFieldResult; 3]>::try_from(evaluated).ok()?;
-        Some(Self { e_plane, h_plane, sphere })
+        let [xz_plane, yz_plane, sphere] = <[FarFieldResult; 3]>::try_from(evaluated).ok()?;
+        Some(Self { xz_plane, yz_plane, sphere })
     }
 
     pub fn freq_hz(&self) -> f64 {
@@ -152,23 +189,20 @@ impl AntennaFarField {
         self.sphere.radiated_power[0]
     }
 
-    /// The highest directivity above the board in either plane. That is the peak of an antenna that radiates upwards,
-    /// like a patch.
+    /// The highest directivity in any direction. Losses don't count, so the gain is less.
     pub fn peak_dbi(&self) -> f64 {
-        let above = CUT_HALF_SAMPLES / 2 + 1;
-        let planes = [&self.e_plane, &self.h_plane];
-        let levels = planes.iter().flat_map(|plane| plane.directivity_dbi.iter().take(above));
+        let levels = [&self.xz_plane, &self.yz_plane, &self.sphere].into_iter().flat_map(|cut| &cut.directivity_dbi);
         levels.copied().fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// How much more goes straight up than straight down (dB).
     pub fn front_to_back_db(&self) -> f64 {
-        self.e_plane.directivity_dbi[0] - self.e_plane.directivity_dbi[CUT_HALF_SAMPLES - 1]
+        self.xz_plane.directivity_dbi[0] - self.xz_plane.directivity_dbi[CUT_HALF_SAMPLES - 1]
     }
 
-    /// The width of the beam between its half-power points in the E and the H plane (degrees), if it points straight up.
+    /// The width of the beam between its half-power points in the two planes (degrees), if it points straight up.
     pub fn beamwidths_deg(&self) -> [Option<f64>; 2] {
-        [&self.e_plane, &self.h_plane].map(|plane| {
+        [&self.xz_plane, &self.yz_plane].map(|plane| {
             let n = CUT_HALF_SAMPLES;
             beamwidth_deg(&plane.theta_rad[..n], &plane.directivity_dbi[..n])
         })
@@ -186,13 +220,24 @@ fn beamwidth_deg(theta_rad: &[f64], dbi: &[f64]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PatchConfig;
+
+    #[test]
+    fn a_band_is_as_good_as_its_worst_frequency() {
+        let (freqs, s11_db) = ([1.0, 2.0, 3.0], [-20.0, -40.0, -20.0]);
+        let worst = |lowest, highest| worst_between(&freqs, &s11_db, lowest, highest);
+        assert_eq!(worst(1.0, 3.0), Some(-20.0));
+        assert_eq!(worst(1.5, 2.25), Some(-30.0), "at the lower end, between two points");
+        assert_eq!(worst(2.0, 2.0), Some(-40.0));
+        assert_eq!([worst(0.5, 2.0), worst(2.0, 3.5), worst(3.0, 1.0)], [None; 3]);
+        assert_eq!(worst_between(&[], &[], 1.0, 2.0), None, "nothing is measured yet");
+    }
 
     #[test]
     fn the_band_ends_between_the_points_around_minus_10_db() {
         let freqs = [1.0, 2.0, 3.0, 4.0, 5.0];
         let band = matched_band_hz(&freqs, &[0.0, -5.0, -15.0, -20.0, 0.0], 3).unwrap();
-        // From 2.5 to 4.5
-        assert!((band - 2.0).abs() < 1e-12, "{band}");
+        assert!((band.0 - 2.5).abs() < 1e-12 && (band.1 - 4.5).abs() < 1e-12, "{band:?}");
         assert_eq!(matched_band_hz(&freqs, &[0.0, -5.0, -9.0, -5.0, 0.0], 2), None, "it is never matched");
         assert_eq!(matched_band_hz(&freqs, &[0.0, -5.0, -15.0, -20.0, -12.0], 3), None, "it goes on past the end");
         assert_eq!(matched_band_hz(&freqs, &[-20.0, -5.0, 0.0, 0.0, 0.0], 0), None, "it began before the start");
@@ -209,9 +254,9 @@ mod tests {
     /// The port sees 100 Ω at all frequencies, so a third of the wave comes back from it.
     #[test]
     fn a_resistor_at_the_port_reflects_what_it_should() {
-        let config = PatchConfig::rogers_10ghz();
+        let config = AntennaConfig::from(PatchConfig::rogers_10ghz());
         let dt = 0.2e-12;
-        let i_t = rf_math::recommended_gaussian_pulse(dt, config.f_max_hz, 4000, 1.0, 15.0, 5.0);
+        let i_t = rf_math::recommended_gaussian_pulse(dt, config.f_max_hz(), 4000, 1.0, 15.0, 5.0);
         // The voltage is half a step ahead of the current, which the spectrum corrects
         let i_t: Vec<f64> = i_t.into_iter().map(f64::from).collect();
         let v_t: Vec<f64> = i_t.iter().map(|i| 100.0 * i).collect();
