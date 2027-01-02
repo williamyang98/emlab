@@ -1,9 +1,10 @@
 //! The antennas from their config to their results: the meshes on the CPU, and the runs on the GPU. What the results should
-//! be is checked by the scenarios `antenna/patch_10ghz`, `antenna/inverted_f_2_4ghz` and `antenna/slot_10ghz`. Only what
+//! be is checked by the scenarios `antenna/patch_10ghz`, `antenna/inverted_f_2_4ghz`,
+//! `antenna/meandered_inverted_f_2_4ghz` and `antenna/slot_10ghz`. Only what
 //! needs several runs is checked here.
 
 use antenna_3d::{
-    AntennaConfig, AntennaParam, AntennaResults, AntennaSimulation, AntennaTuning, InvertedFConfig, InvertedFShape, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip,
+    AntennaConfig, AntennaParam, AntennaResults, AntennaSimulation, AntennaTuning, InvertedFConfig, InvertedFShape, MAX_FOLDS, MeanderedArm, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip,
     StraightArm,
     simulate_antenna, tune_antenna,
 };
@@ -70,6 +71,28 @@ fn impossible_inverted_fs_are_refused() {
 }
 
 #[test]
+fn impossible_meanders_are_refused() {
+    let arm = MeanderedArm::bluetooth();
+    let with = |arm| InvertedFConfig { shape: InvertedFShape::Meandered(arm), ..InvertedFConfig::meandered_bluetooth() };
+    with(arm).validate().unwrap();
+    InvertedFConfig::ti_cc2511_dongle().validate().unwrap();
+    for bad in [
+        MeanderedArm { folds: 0, ..arm },
+        MeanderedArm { folds: MAX_FOLDS + 1, ..arm },
+        MeanderedArm { folds: 7, ..arm },
+        MeanderedArm { fold_depth_m: f64::NAN, ..arm },
+        MeanderedArm { fold_depth_m: arm.arm_width_m, ..arm },
+        MeanderedArm { fold_depth_m: arm.height_m - arm.arm_width_m, ..arm },
+        MeanderedArm { tip_length_m: arm.height_m, ..arm },
+        MeanderedArm { top_run_m: 2.0 * arm.arm_width_m, ..arm },
+        MeanderedArm { first_run_m: 3.0e-3, ..arm },
+        MeanderedArm { feed_clearance_m: 1.1 * arm.leg_gap_m, ..arm },
+    ] {
+        assert!(with(bad).validate().is_err() && with(bad).build().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn impossible_slots_are_refused() {
     SlotConfig::bare_plate_10ghz().validate().unwrap();
     let good = SlotConfig::bluetooth();
@@ -129,10 +152,36 @@ fn the_patch_meshes_without_a_violation_with_and_without_notches() {
     }
 }
 
-/// Every piece of TI's antenna touches the next one, and only its leg reaches the ground.
+/// Every piece of a folded antenna touches the next one, and only its leg reaches the ground.
 #[test]
-fn the_copper_of_ti_is_in_one_piece_with_one_leg_to_the_ground() {
-    let shape = InvertedFShape::TiSwru120;
+fn folded_copper_is_in_one_piece_with_one_leg_to_the_ground() {
+    let many = MeanderedArm { folds: 5, ..MeanderedArm::bluetooth() };
+    for shape in [InvertedFShape::TiSwru120, InvertedFShape::Meandered(MeanderedArm::ti_an043()), InvertedFShape::Meandered(many)] {
+        is_in_one_piece_with_one_leg_to_the_ground(shape);
+    }
+    let ti = InvertedFConfig::ti_cc2511_dongle();
+    assert!((ti.shape.length_m() - 14.4e-3).abs() < 1e-9);
+    assert!((ti.side_gap_m + ti.shape.length_m() + 0.3e-3 - ti.board_width_m).abs() < 1e-9, "TI leaves 0.3 mm at the tip");
+}
+
+/// Only the sides of a trace are in the length, so a fold adds the way down and up.
+#[test]
+fn the_arm_is_as_long_as_its_copper_is_unfolded() {
+    let arm = MeanderedArm::bluetooth();
+    let deeper = MeanderedArm { fold_depth_m: arm.fold_depth_m + 0.5e-3, ..arm };
+    let length_m = |arm| InvertedFShape::Meandered(arm).arm_length_m();
+    assert!((length_m(deeper) - length_m(arm) - 2.0e-3).abs() < 1e-9, "two folds, 0.5 mm down and up again");
+
+    // The copper has one width, except for the legs
+    let is_arm = |label: &str| !["feed", "ground_leg"].contains(&label);
+    let copper = InvertedFShape::Meandered(arm).copper();
+    let area: f64 = copper.iter().filter(|rect| is_arm(rect.label))
+        .map(|rect| (rect.along_m.1 - rect.along_m.0) * (rect.away_m.1 - rect.away_m.0))
+        .sum();
+    assert!((area / arm.arm_width_m - length_m(arm)).abs() < 1e-9, "{} {}", area / arm.arm_width_m, length_m(arm));
+}
+
+fn is_in_one_piece_with_one_leg_to_the_ground(shape: InvertedFShape) {
     let copper = shape.copper();
     let touch = |a: (f64, f64), b: (f64, f64)| a.0 <= b.1 + 1e-9 && b.0 <= a.1 + 1e-9;
     let mut reached = vec![0];
@@ -149,7 +198,7 @@ fn the_copper_of_ti_is_in_one_piece_with_one_leg_to_the_ground() {
     assert_eq!(reached.len(), copper.len());
 
     let over_ground: Vec<_> = copper.iter().filter(|rect| rect.away_m.0 < 0.0).map(|rect| rect.label).collect();
-    assert_eq!(over_ground, ["feed", "ground_leg"]);
+    assert!(over_ground.len() == 2 && over_ground.contains(&"feed") && over_ground.contains(&"ground_leg"), "{over_ground:?}");
     let (left, right) = shape.ground_gap_m();
     for rect in copper.iter().filter(|rect| rect.label.starts_with("ground_leg")) {
         assert!(rect.along_m.1 <= left + 1e-9 || rect.along_m.0 >= right, "{rect:?} ends in the gap");
@@ -164,7 +213,7 @@ fn the_copper_of_ti_is_in_one_piece_with_one_leg_to_the_ground() {
 fn inverted_fs_mesh_without_a_violation_and_keep_all_their_copper() {
     let narrow = StraightArm { feed_width_m: 0.3e-3, leg_gap_m: 0.4e-3, feed_clearance_m: 0.15e-3, ..StraightArm::bluetooth() };
     let narrow = InvertedFConfig { shape: InvertedFShape::Straight(narrow), ..InvertedFConfig::bluetooth() };
-    for config in [InvertedFConfig::bluetooth(), InvertedFConfig::ti_cc2430db(), narrow] {
+    for config in [InvertedFConfig::bluetooth(), InvertedFConfig::ti_cc2430db(), narrow, InvertedFConfig::meandered_bluetooth(), InvertedFConfig::ti_cc2511_dongle()] {
         let (scene, discrete, report): (_, _, MeshReport) = config.mesh().unwrap();
         let board = scene.find_shape("substrate").unwrap();
         for id in scene.shape_ids() {
@@ -270,6 +319,26 @@ async fn gpu_the_default_inverted_f_covers_bluetooth_and_a_longer_arm_resonates_
     assert!((0.85..0.97).contains(&moved), "{moved}");
 }
 
+#[pollster::test]
+async fn gpu_the_default_meander_covers_bluetooth_and_deeper_folds_resonate_lower() {
+    let ctx = get_test_context().await;
+    let config = InvertedFConfig::meandered_bluetooth();
+    let results = simulate_antenna(&ctx, config.clone()).await.unwrap();
+    let worst = results.worst_s11_db(2.4e9, 2.4835e9).unwrap();
+    let efficiency = results.far_field.as_ref().unwrap().efficiency();
+    println!("{:?}, {worst} dB, {efficiency} radiated, drift {:?}", results.resonance(), results.s11_drift);
+    assert_eq!(results.was_long_enough(), Some(true));
+    assert!(worst < -12.0, "{worst} dB");
+    assert!((0.75..0.9).contains(&efficiency), "{efficiency}");
+
+    let arm = MeanderedArm::bluetooth();
+    let deeper = MeanderedArm { fold_depth_m: arm.fold_depth_m + 0.5e-3, ..arm };
+    let deeper = InvertedFConfig { shape: InvertedFShape::Meandered(deeper), ..config };
+    let deeper = simulate_antenna(&ctx, deeper).await.unwrap();
+    let moved = deeper.resonance().unwrap().freq_hz / results.resonance().unwrap().freq_hz;
+    assert!((0.85..0.97).contains(&moved), "{moved}");
+}
+
 /// The field of a slot is partly in the board and partly in air, so its resonance lies between that in air and that with a
 /// board that fills all of one side.
 #[pollster::test]
@@ -336,7 +405,7 @@ async fn gpu_the_stub_of_a_slot_adds_the_reactance_of_an_open_line() {
 
 #[test]
 fn every_length_that_is_tried_gives_an_antenna_and_all_else_stays() {
-    for config in small() {
+    for config in small().into_iter().chain([InvertedFConfig::meandered_bluetooth().into()]) {
         let length_m = config.length_m().unwrap();
         let (shortest, longest) = config.param_bounds(AntennaParam::Length);
         assert!(shortest < 0.96 * length_m && longest > 1.1 * length_m, "{shortest}..{longest} around {length_m}");
@@ -378,7 +447,14 @@ async fn gpu_a_length_is_found_for_the_target() {
     let patch = PatchConfig { target_hz: 11.5e9, resolution_m: 0.45e-3, ..PatchConfig::rogers_10ghz() };
     let mut slot = SlotConfig { resolution_m: 1.6e-3, ..SlotConfig::bluetooth() };
     slot.set_target_hz(2.2e9);
-    for config in [AntennaConfig::from(too_long), patch.into(), slot.into()] {
+    let shallow = MeanderedArm { fold_depth_m: 2.2e-3, ..MeanderedArm::bluetooth() };
+    let meander = InvertedFConfig {
+        shape: InvertedFShape::Meandered(shallow),
+        resolution_m: 1.2e-3,
+        edge_cell_m: 0.3e-3,
+        ..InvertedFConfig::meandered_bluetooth()
+    };
+    for config in [AntennaConfig::from(too_long), patch.into(), slot.into(), meander.into()] {
         let tuning = tune_antenna(&ctx, config.clone()).await.unwrap();
         print_runs(&tuning);
         let (first, best, target_hz) = (&tuning.points()[0], tuning.best().unwrap(), config.target_hz());

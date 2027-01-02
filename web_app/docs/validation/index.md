@@ -13,7 +13,7 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Via](./vias) | Only for its return vias | 2.5D and 3D: 1.1 to 6.7 Ω | Impedance in 2.5D: 22 %, in 3D: 8 % | Only as part of those two pairs | Missing |
 | [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
-| [Antenna](./antennas) | 3D: 4 % in frequency | Missing | Missing | Missing | Inverted-F in 3D: 1.6 % in frequency |
+| [Antenna](./antennas) | 3D: 4 % in frequency | Missing | Missing | Missing | Two inverted-Fs in 3D: 1.6 % in frequency |
 | [Hatched plane](./lines#hatched-planes) | Missing | 2D and 3D, what it adds to the impedance: 2.9 % | Single trace in 2D: 0.3 % | Missing | Pair in 2D: 10 %, what its place changes: 1.2 % |
 | [Warm trace](./power) | [Heat along a board](../design/solver/electrothermal_25d#how-close-it-is): 4 %, [between two planes](./power#boards-with-four-layers): 5 % | Missing | TRM, in 3D: 9 %, and 18 % with four layers | Missing | The charts of IPC-2152: 15 % up to 30 K, 24 % at 60 K |
 | Losses | In a material: 1.3 %. In copper, 2D: 3.8 %, 3D: 5.2 % | [2D and 3D lines](./lines#loss): 7.4 %, [2.5D and 3D vias](./vias#loss-of-the-dielectric): 5.7 % | [Copper over a hatched plane](./lines#against-what-others-published), 2D: 4 % | Missing | Missing |
@@ -34,7 +34,7 @@ The differences are from 26 December 2026 to 2 January 2027. The tests only hold
 2. **A measured via**, best of all once with a stub and once without.
 3. **A second measured board with a single trace.** With only one, we can't tell if its 10 % are from us or from that board.
 4. **A measured line that is long enough to show losses.** Lines and vias have loss in the copper too, but how roughness adds to it is from the literature.
-5. **A second measured antenna**, on a board that is described completely. For the one that we have, we had to measure the board in a photo.
+5. **A measured antenna on a board that is described completely.** For the two that we have, we had to measure the board in a photo, and for one even assume its thickness.
 
 `data/README.md` has the steps for adding a measured board, which licences rule one out, and how to quote numbers from a paper that can't be shared.
 

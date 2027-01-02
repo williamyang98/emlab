@@ -182,6 +182,26 @@ fn gpu_the_length_is_tuned_for_the_target_and_an_edit_ends_it() {
 }
 
 #[test]
+fn gpu_a_folded_arm_is_simulated_and_tuned_by_the_depth_of_its_folds() {
+    let mut h = harness(AntennaKind::InvertedF);
+    let arm = antenna_3d::MeanderedArm { fold_depth_m: 2.4e-3, ..antenna_3d::MeanderedArm::bluetooth() };
+    let design = h.state_mut().design_mut();
+    design.set_single(antenna_3d::InvertedFConfig::meandered_bluetooth().into());
+    design.set_shape(antenna_3d::InvertedFShape::Meandered(arm));
+    (design.inverted_f.resolution_m, design.inverted_f.edge_cell_m) = (1.5e-3, 0.5e-3);
+    h.run_steps(3);
+    assert!(shows(&h, "Folds") && shows(&h, "Fold depth") && shows(&h, "Tip length"));
+    click(&mut h, "Tune length");
+    step_until(&mut h, "tuned", |page| page.tuner().outcome().is_some());
+    let found = h.state().tuner().outcome().unwrap().found.clone().unwrap();
+    assert!(found.is_reached, "{found:?}");
+    assert!(shows(&h, "D 2.40 mm → "), "it says what it changed");
+    let antenna_3d::InvertedFShape::Meandered(tuned) = h.state().design().inverted_f.shape else { panic!() };
+    assert!((tuned.fold_depth_m - found.to_m).abs() < 0.005e-3, "{tuned:?} {found:?}");
+    assert_eq!(antenna_3d::MeanderedArm { fold_depth_m: arm.fold_depth_m, ..tuned }, arm);
+}
+
+#[test]
 fn gpu_losses_make_the_gain_less_than_the_directivity() {
     let mut h = harness(AntennaKind::Patch);
     h.state_mut().design_mut().patch.loss_tangent = 0.02;

@@ -10,6 +10,8 @@
 //!  ▓▓▓▓▓▓▓▓▓▓░░└─┘░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓  ground
 //!   ▲ leg to the ground
 //! ```
+//!
+//! The arm can also be folded, which takes less of the board: see [`MeanderedArm`].
 
 use ec_fdtd_3d::{Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, Material, MeshReport, Mesher, Shape};
 use gpu_common::primitives::Axis3D;
@@ -22,6 +24,8 @@ const MM: f64 = 1e-3;
 const OVERLAP_M: f64 = 1.0 * MM;
 /// How far the gap for the feed cuts into the ground on top.
 const FEED_GAP_DEPTH_M: f64 = 4.0 * MM;
+/// More folds than any board has room for.
+pub const MAX_FOLDS: usize = 20;
 
 /// A rectangle of copper on top of the board: along the edge of the ground from the outer side of the leg that is
 /// connected to it, and away from that edge.
@@ -37,6 +41,8 @@ pub struct CopperRect {
 pub enum InvertedFShape {
     /// With a straight arm and straight legs, to be given any size.
     Straight(StraightArm),
+    /// With an arm that is folded up and down, so that it takes less of the board. To be given any size.
+    Meandered(MeanderedArm),
     /// The one that Texas Instruments published and measured, for 2.4 GHz on a board of 1 mm. Its sizes are fixed.
     TiSwru120,
 }
@@ -78,11 +84,168 @@ impl StraightArm {
     }
 }
 
+/// An arm that is folded towards the ground and back, with two straight legs.
+///
+/// ```text
+///   ┌──────────┐    ┌─────┐    ┌─────┐
+///   │ ┌───┐ ┌┐ │    │ ┌─┐ │    │ ┌─┐ │
+///   │ │   │ ││ └────┘ │ │ └────┘ │ │ │   two folds
+///   │ │   │ │                        │ │   tip
+///  ▓▓▓▓▓▓░└─┘░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓   ground
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeanderedArm {
+    /// Of the trace, in all parts of the arm.
+    pub arm_width_m: f64,
+    /// From the edge of the ground to the far side of the arm. Higher is a wider band.
+    pub height_m: f64,
+    pub ground_leg_width_m: f64,
+    /// Between the two legs. It sets the impedance.
+    pub leg_gap_m: f64,
+    pub feed_width_m: f64,
+    /// Between the feed and the ground on top, on both sides.
+    pub feed_clearance_m: f64,
+    /// From the outer side of the leg to the ground to the far side of the trace that goes down into the first fold.
+    pub first_run_m: f64,
+    pub folds: usize,
+    /// How far a fold goes down, from the underside of the arm. Deeper folds make the arm longer, so it resonates lower.
+    pub fold_depth_m: f64,
+    /// Between the trace that goes down and the one that comes up again.
+    pub fold_gap_m: f64,
+    /// Of each run at the far side after a fold, with the traces at its ends.
+    pub top_run_m: f64,
+    /// The open end, which goes down from the last run. From the underside of the arm.
+    pub tip_length_m: f64,
+}
+
+impl MeanderedArm {
+    /// For Bluetooth, on the board of [`InvertedFConfig::meandered_bluetooth`].
+    pub fn bluetooth() -> Self {
+        Self {
+            arm_width_m: 0.5 * MM,
+            height_m: 6.0 * MM,
+            ground_leg_width_m: 1.0 * MM,
+            leg_gap_m: 1.3 * MM,
+            feed_width_m: 0.5 * MM,
+            feed_clearance_m: 0.3 * MM,
+            first_run_m: 4.8 * MM,
+            folds: 2,
+            fold_depth_m: 3.0 * MM,
+            fold_gap_m: 1.5 * MM,
+            top_run_m: 2.0 * MM,
+            tip_length_m: 4.5 * MM,
+        }
+    }
+
+    /// The one that Texas Instruments published and measured on a USB stick: Table 1 of application note AN043
+    /// (SWRA117D), "Small Size 2.4 GHz PCB antenna". The names of the sizes in the comments are theirs.
+    pub fn ti_an043() -> Self {
+        Self {
+            arm_width_m: 0.5 * MM, // W2
+            height_m: 4.9 * MM, // L6 - D4 + W2
+            ground_leg_width_m: 0.9 * MM, // W1
+            leg_gap_m: 1.4 * MM, // D5
+            feed_width_m: 0.5 * MM, // W2
+            feed_clearance_m: 0.3 * MM,
+            first_run_m: 5.0 * MM, // L3
+            folds: 2,
+            fold_depth_m: 2.64 * MM, // L4
+            fold_gap_m: 2.0 * MM, // L5
+            top_run_m: 2.7 * MM, // L2
+            tip_length_m: 3.94 * MM, // L1
+        }
+    }
+
+    fn feed_m(&self) -> (f64, f64) {
+        let start = self.ground_leg_width_m + self.leg_gap_m;
+        (start, start + self.feed_width_m)
+    }
+
+    fn length_m(&self) -> f64 {
+        self.first_run_m + self.folds as f64 * (self.fold_gap_m + self.top_run_m)
+    }
+
+    fn copper(&self) -> Vec<CopperRect> {
+        let (width, top) = (self.arm_width_m, self.height_m);
+        let underside = top - width;
+        let bottom = underside - self.fold_depth_m;
+        let rect = |label, along_m, away_m| CopperRect { label, along_m, away_m };
+        let mut copper = vec![
+            rect("arm", (0.0, self.first_run_m), (underside, top)),
+            rect("ground_leg", (0.0, self.ground_leg_width_m), (-OVERLAP_M, underside)),
+            rect("feed", self.feed_m(), (-OVERLAP_M, underside)),
+        ];
+        let mut end = self.first_run_m;
+        for _ in 0..self.folds {
+            let up = end + self.fold_gap_m;
+            copper.extend([
+                rect("fold_down", (end - width, end), (bottom, underside)),
+                rect("fold", (end, up), (bottom, bottom + width)),
+                rect("fold_up", (up, up + width), (bottom, underside)),
+                rect("run", (up, up + self.top_run_m), (underside, top)),
+            ]);
+            end = up + self.top_run_m;
+        }
+        copper.push(rect("tip", (end - width, end), (underside - self.tip_length_m, underside)));
+        copper
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        all_positive(&[
+            ("The width of the arm", self.arm_width_m),
+            ("The height of the antenna", self.height_m),
+            ("The width of the ground leg", self.ground_leg_width_m),
+            ("The gap between the legs", self.leg_gap_m),
+            ("The width of the feed", self.feed_width_m),
+            ("The clearance of the feed", self.feed_clearance_m),
+            ("The first run", self.first_run_m),
+            ("The depth of the folds", self.fold_depth_m),
+            ("The gap of the folds", self.fold_gap_m),
+            ("The runs after the folds", self.top_run_m),
+            ("The length of the tip", self.tip_length_m),
+        ])?;
+        valid_feed(self.feed_clearance_m, self.leg_gap_m)?;
+        if !(1..=MAX_FOLDS).contains(&self.folds) {
+            return Err(format!("The arm must have 1 to {MAX_FOLDS} folds"));
+        }
+        if self.feed_m().1 >= self.first_run_m - self.arm_width_m {
+            return Err("The first fold starts before the feed".to_owned());
+        }
+        if self.fold_depth_m <= self.arm_width_m {
+            return Err("The folds are less deep than the arm is wide".to_owned());
+        }
+        if self.top_run_m <= 2.0 * self.arm_width_m {
+            return Err("The runs after the folds are too short for the traces at their ends".to_owned());
+        }
+        if self.arm_width_m + self.fold_depth_m.max(self.tip_length_m) >= self.height_m {
+            return Err("The arm reaches down to the ground".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// A leg to the ground needs ground next to the gap for the feed.
+fn valid_feed(clearance_m: f64, leg_gap_m: f64) -> Result<(), String> {
+    if clearance_m > leg_gap_m {
+        return Err("The clearance of the feed is larger than the gap between the legs, so the ground leg has no ground to connect to".to_owned());
+    }
+    Ok(())
+}
+
 impl InvertedFShape {
+    /// How long the trace of the arm is if it is unfolded.
+    pub fn arm_length_m(&self) -> f64 {
+        match self {
+            Self::Meandered(arm) => arm.length_m() + 2.0 * arm.folds as f64 * arm.fold_depth_m + arm.tip_length_m,
+            Self::Straight(_) | Self::TiSwru120 => self.length_m(),
+        }
+    }
+
     /// From the outer side of the leg to the ground to the open end of the arm.
     pub fn length_m(&self) -> f64 {
         match self {
             Self::Straight(arm) => arm.arm_length_m,
+            Self::Meandered(arm) => arm.length_m(),
             Self::TiSwru120 => 25.58 * MM,
         }
     }
@@ -91,6 +254,7 @@ impl InvertedFShape {
     pub fn height_m(&self) -> f64 {
         match self {
             Self::Straight(arm) => arm.height_m,
+            Self::Meandered(arm) => arm.height_m,
             Self::TiSwru120 => 6.91 * MM,
         }
     }
@@ -99,19 +263,20 @@ impl InvertedFShape {
     pub fn feed_m(&self) -> (f64, f64) {
         match self {
             Self::Straight(arm) => arm.feed_m(),
+            Self::Meandered(arm) => arm.feed_m(),
             Self::TiSwru120 => (10.63 * MM, 11.09 * MM),
         }
     }
 
     /// The sides of the gap in the ground on top, for the feed.
     pub fn ground_gap_m(&self) -> (f64, f64) {
-        match self {
-            Self::Straight(arm) => {
-                let (left, right) = arm.feed_m();
-                (left - arm.feed_clearance_m, right + arm.feed_clearance_m)
-            }
-            Self::TiSwru120 => (10.18 * MM, 12.03 * MM),
-        }
+        let clearance_m = match self {
+            Self::Straight(arm) => arm.feed_clearance_m,
+            Self::Meandered(arm) => arm.feed_clearance_m,
+            Self::TiSwru120 => return (10.18 * MM, 12.03 * MM),
+        };
+        let (left, right) = self.feed_m();
+        (left - clearance_m, right + clearance_m)
     }
 
     /// All copper of the antenna. The legs reach over the edge of the ground.
@@ -126,12 +291,17 @@ impl InvertedFShape {
                     rect("feed", arm.feed_m(), (-OVERLAP_M, underside)),
                 ]
             }
+            Self::Meandered(arm) => arm.copper(),
             Self::TiSwru120 => ti_swru120(),
         }
     }
 
     fn validate(&self) -> Result<(), String> {
-        let Self::Straight(arm) = self else { return Ok(()) };
+        let arm = match self {
+            Self::Straight(arm) => arm,
+            Self::Meandered(arm) => return arm.validate(),
+            Self::TiSwru120 => return Ok(()),
+        };
         all_positive(&[
             ("The length of the arm", arm.arm_length_m),
             ("The width of the arm", arm.arm_width_m),
@@ -144,9 +314,7 @@ impl InvertedFShape {
         if arm.arm_width_m >= arm.height_m {
             return Err("The arm is wider than the antenna is high".to_owned());
         }
-        if arm.feed_clearance_m > arm.leg_gap_m {
-            return Err("The clearance of the feed is larger than the gap between the legs, so the ground leg has no ground to connect to".to_owned());
-        }
+        valid_feed(arm.feed_clearance_m, arm.leg_gap_m)?;
         if arm.feed_m().1 > arm.arm_length_m {
             return Err("The arm ends before the feed".to_owned());
         }
@@ -253,6 +421,18 @@ impl InvertedFConfig {
         }
     }
 
+    /// A meandered one for Bluetooth, on a board of FR4 that is 1.6 mm thick and 20 mm wide. It takes about half the
+    /// space of [`Self::bluetooth`], has a narrower band and turns more of its power into heat.
+    pub fn meandered_bluetooth() -> Self {
+        Self {
+            shape: InvertedFShape::Meandered(MeanderedArm::bluetooth()),
+            board_width_m: 20.0 * MM,
+            side_gap_m: 1.0 * MM,
+            run_duration_s: 4.0e-9,
+            ..Self::bluetooth()
+        }
+    }
+
     /// The published antenna on the board it was measured on. What is known about that board is in
     /// `data/measured/ti_inverted_f`.
     pub fn ti_cc2430db() -> Self {
@@ -263,6 +443,21 @@ impl InvertedFConfig {
             ground_length_m: 89.8 * MM,
             side_gap_m: 2.6 * MM,
             end_gap_m: 0.61 * MM,
+            ..Self::bluetooth()
+        }
+    }
+
+    /// The meandered antenna of TI on its USB stick, as it was measured. What is known about that board is in
+    /// `data/measured/ti_meandered_inverted_f`.
+    pub fn ti_cc2511_dongle() -> Self {
+        Self {
+            shape: InvertedFShape::Meandered(MeanderedArm::ti_an043()),
+            board_thickness_m: 1.0 * MM,
+            board_width_m: 15.2 * MM,
+            ground_length_m: 49.8 * MM,
+            side_gap_m: 0.5 * MM,
+            end_gap_m: 0.3 * MM,
+            run_duration_s: 5.0e-9,
             ..Self::bluetooth()
         }
     }

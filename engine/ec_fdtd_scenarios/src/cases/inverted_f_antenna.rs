@@ -1,7 +1,8 @@
-//! The 2.4 GHz inverted-F antenna that Texas Instruments published, compared with its measurement. The antenna is that of
-//! [`antenna_3d`]. Where the numbers are from, and what we had to assume, is in `data/measured/ti_inverted_f`.
+//! The 2.4 GHz inverted-F antennas that Texas Instruments published, compared with their measurements. The antennas are those
+//! of [`antenna_3d`]. Where the numbers are from, and what we had to assume, is in `data/measured/ti_inverted_f` and
+//! `data/measured/ti_meandered_inverted_f`.
 
-use antenna_3d::{AntennaRun, AntennaSimulation, InvertedFConfig};
+use antenna_3d::{AntennaRun, AntennaSimulation, InvertedFConfig, InvertedFShape};
 use ec_fdtd_3d::{PulsedRun as _, Simulation};
 use gpu_common::GpuStream;
 use serde::Deserialize;
@@ -24,13 +25,16 @@ struct Measurement {
     band_below_minus_10_db_ghz: (f64, f64),
     /// Frequency (GHz) and S11 (dB).
     s11_db: Vec<[f64; 2]>,
-    largest_gain_dbi: f64,
+    largest_gain_dbi: Option<f64>,
 }
 
 impl Measurement {
-    fn load() -> Self {
-        let text = include_str!("../../../../data/measured/ti_inverted_f/case.json");
-        serde_json::from_str(text).expect("case.json of ti_inverted_f is valid")
+    fn of(spec: &InvertedFConfig) -> Self {
+        let text = match is_meandered(spec) {
+            true => include_str!("../../../../data/measured/ti_meandered_inverted_f/case.json"),
+            false => include_str!("../../../../data/measured/ti_inverted_f/case.json"),
+        };
+        serde_json::from_str(text).expect("the measurements of TI are valid")
     }
 
     fn worst_in_bluetooth_db(&self) -> f64 {
@@ -40,6 +44,10 @@ impl Measurement {
     }
 }
 
+fn is_meandered(spec: &InvertedFConfig) -> bool {
+    matches!(spec.shape, InvertedFShape::Meandered(_))
+}
+
 pub struct InvertedFAntenna;
 
 pub static TI_2_4GHZ: Variant<InvertedFAntenna> = Variant {
@@ -47,6 +55,13 @@ pub static TI_2_4GHZ: Variant<InvertedFAntenna> = Variant {
     label: "Inverted-F Antenna: 2.4 GHz, measured by TI",
     brief: "2.4 GHz inverted-F on FR4: S11 against the measurement of Texas Instruments",
     spec: InvertedFConfig::ti_cc2430db,
+};
+
+pub static TI_MEANDERED_2_4GHZ: Variant<InvertedFAntenna> = Variant {
+    slug: "antenna/meandered_inverted_f_2_4ghz",
+    label: "Meandered Inverted-F Antenna: 2.4 GHz, measured by TI",
+    brief: "2.4 GHz inverted-F with a folded arm on a USB stick: S11 against the measurement of Texas Instruments",
+    spec: InvertedFConfig::ti_cc2511_dongle,
 };
 
 /// The match at the feed and, once the far field is in, its largest gain (NaN until then).
@@ -71,11 +86,11 @@ impl ScenarioFamily for InvertedFAntenna {
 
     const NAMESPACE: &'static str = "antenna";
     const CATEGORY: &'static str = "7. Antennas (NTFF)";
-    const DESCRIPTION: &'static str = "The 2.4 GHz inverted-F antenna of Texas Instruments (SWRU120) at the end of an FR4 board, driven at its feed by a 50 Ω port. Its S11 is compared with the published measurement.";
+    const DESCRIPTION: &'static str = "A 2.4 GHz inverted-F antenna of Texas Instruments (SWRU120, or the meandered one of AN043) at the end of an FR4 board, driven at its feed by a 50 Ω port. Its S11 is compared with the published measurement.";
     const COMPARED_WITH: ComparedWith = ComparedWith::Measurement;
 
     fn variants() -> &'static [&'static Variant<Self>] {
-        static VARIANTS: [&Variant<InvertedFAntenna>; 1] = [&TI_2_4GHZ];
+        static VARIANTS: [&Variant<InvertedFAntenna>; 2] = [&TI_2_4GHZ, &TI_MEANDERED_2_4GHZ];
         &VARIANTS
     }
 
@@ -84,8 +99,9 @@ impl ScenarioFamily for InvertedFAntenna {
     }
 
     fn title(spec: &InvertedFConfig) -> String {
+        let name = if is_meandered(spec) { "Meandered Inverted-F Antenna" } else { "Inverted-F Antenna" };
         format!(
-            "Inverted-F Antenna ({:.2} GHz, εr={:.1}, h={:.2} mm)",
+            "{name} ({:.2} GHz, εr={:.1}, h={:.2} mm)",
             spec.target_hz * 1e-9,
             spec.epsilon_r,
             spec.board_thickness_m * 1e3
@@ -107,8 +123,12 @@ impl ScenarioFamily for InvertedFAntenna {
 
     fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
         let (spec, [nx, ny, nz]) = (cx.spec, cx.run.mesh.grid_size);
+        let reference = match is_meandered(spec) {
+            true => "Texas Instruments, AN043 (SWRA117D), Figure 4, without the test pins",
+            false => "Texas Instruments, SWRU120D, Figure 2-8 and Table 3-1",
+        };
         vec![
-            InfoRow::new("Reference", "Texas Instruments, SWRU120D, Figure 2-8 and Table 3-1".to_owned()),
+            InfoRow::new("Reference", reference.to_owned()),
             InfoRow::new(
                 "Antenna",
                 format!("{:.1} × {:.1} mm", spec.shape.length_m() * 1e3, spec.shape.height_m() * 1e3),
@@ -128,25 +148,27 @@ impl ScenarioFamily for InvertedFAntenna {
         ]
     }
 
-    /// What we had to assume about the board is worth 1 to 3 % in frequency. The match only has to be good enough to use,
-    /// as a small shift of the dip changes S11 a lot.
-    fn expectations(_spec: &InvertedFConfig) -> Vec<Expect<InvertedFMeasured>> {
+    /// What we had to assume about the board is worth 1 to 3 % in frequency, and 4 % for the one that the thickness isn't
+    /// known of. The match only has to be good enough to use, as a small shift of the dip changes S11 a lot.
+    fn expectations(spec: &InvertedFConfig) -> Vec<Expect<InvertedFMeasured>> {
         type M = InvertedFMeasured;
-        let measured = Measurement::load();
+        let measured = Measurement::of(spec);
+        let (dip, end) = if is_meandered(spec) { (0.04, 0.05) } else { (0.03, 0.04) };
         let (lowest, highest) = measured.band_below_minus_10_db_ghz;
-        vec![
-            Expect::near("Resonance", |m: &M| m.dip_ghz, measured.dip_ghz, 0.03 * measured.dip_ghz).unit("GHz").live(),
-            Expect::near("Band below -10 dB, from", |m: &M| m.band_ghz.0, lowest, 0.04 * lowest).unit("GHz").live(),
-            Expect::near("Band below -10 dB, to", |m: &M| m.band_ghz.1, highest, 0.04 * highest).unit("GHz").live(),
+        let mut expected = vec![
+            Expect::near("Resonance", |m: &M| m.dip_ghz, measured.dip_ghz, dip * measured.dip_ghz).unit("GHz").live(),
+            Expect::near("Band below -10 dB, from", |m: &M| m.band_ghz.0, lowest, end * lowest).unit("GHz").live(),
+            Expect::near("Band below -10 dB, to", |m: &M| m.band_ghz.1, highest, end * highest).unit("GHz").live(),
             Expect::below("Worst |S11| in the Bluetooth band", |m: &M| m.worst_in_bluetooth_db, -10.0)
                 .reference(measured.worst_in_bluetooth_db())
                 .digits(1)
                 .unit("dB")
                 .live(),
-            Expect::near("Largest gain", |m: &M| m.gain_dbi, measured.largest_gain_dbi, 1.5)
-                .digits(2)
-                .unit("dBi"),
-        ]
+        ];
+        if let Some(gain_dbi) = measured.largest_gain_dbi {
+            expected.push(Expect::near("Largest gain", |m: &M| m.gain_dbi, gain_dbi, 1.5).digits(2).unit("dBi"));
+        }
+        expected
     }
 
     fn measure(cx: Cx<'_, Self>) -> Result<InvertedFMeasured, Pending> {
@@ -176,7 +198,7 @@ impl ScenarioFamily for InvertedFAntenna {
         let Some(m) = measured else {
             return Vec::new();
         };
-        let reference = PlotSeries::dashed("|S11| measured by TI", Measurement::load().s11_db);
+        let reference = PlotSeries::dashed("|S11| measured by TI", Measurement::of(cx.spec).s11_db);
         vec![
             antenna_run::s11_plot(&m.freqs_ghz, &m.s11_db, vec![reference]),
             antenna_run::ring_down_plot(&m.v_port, cx.dt),
@@ -192,7 +214,7 @@ impl ScenarioFamily for InvertedFAntenna {
     }
 
     fn summary(cx: Cx<'_, Self>, m: &InvertedFMeasured) -> String {
-        let measured = Measurement::load();
+        let measured = Measurement::of(cx.spec);
         let far = if m.gain_dbi.is_finite() { format!(", gain {:.2} dBi", m.gain_dbi) } else { String::new() };
         format!(
             "{:.3} GHz at {:.1} dB, measured {:.3} GHz at {:.1} dB; band {:.2} to {:.2} GHz{far} ({} steps)",
@@ -215,7 +237,7 @@ impl ScenarioFamily for InvertedFAntenna {
                 ui.end_row();
             };
             mm("Board Thickness (mm)", &mut spec.board_thickness_m, 0.2..=3.0);
-            mm("Board Width (mm)", &mut spec.board_width_m, 29.0..=100.0);
+            mm("Board Width (mm)", &mut spec.board_width_m, 15.2..=100.0);
             mm("Ground Length (mm)", &mut spec.ground_length_m, 20.0..=150.0);
             mm("Resolution (mm)", &mut spec.resolution_m, 0.3..=1.5);
             crate::editors::run_time_ns(ui, &mut spec.run_duration_s);

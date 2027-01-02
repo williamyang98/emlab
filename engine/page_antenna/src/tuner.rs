@@ -5,7 +5,7 @@ use rf_math::SearchStatus;
 use visualiser_ui::driver::SimSource as _;
 
 use crate::{
-    design::{AntennaDesign, AntennaKind},
+    design::{AntennaDesign, AntennaKind, tuned_symbol},
     fdtd::FdtdDriver,
 };
 
@@ -117,7 +117,8 @@ impl Running {
         while let Some(next) = self.search.next_config() {
             let Some(known) = driver.results_of(&next).cloned() else {
                 let length = next.length_m().unwrap_or_default() * 1e3;
-                let label = format!("Tuning, run {}: L {length:.2} mm", self.search.points().len() + 1);
+                let (run, symbol) = (self.search.points().len() + 1, tuned_symbol(&next));
+                let label = format!("Tuning, run {run}: {symbol} {length:.2} mm");
                 driver.run_in_job(&next, label);
                 return;
             };

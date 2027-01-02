@@ -1,6 +1,6 @@
 //! What the page edits: one antenna of each kind, and which of them is shown.
 
-use antenna_3d::{AntennaConfig, InvertedFConfig, InvertedFShape, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip, StraightArm};
+use antenna_3d::{AntennaConfig, InvertedFConfig, InvertedFShape, MeanderedArm, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip, StraightArm};
 use pcb_stackup::LengthUnit;
 use phased_array_3d::{ArrayTaper, PhasedArrayConfig};
 
@@ -51,6 +51,7 @@ pub struct AntennaDesign {
     pub inverted_f: InvertedFConfig,
     /// The sizes of the straight inverted-F while another shape is picked.
     pub straight_arm: StraightArm,
+    pub meandered_arm: MeanderedArm,
     pub slot: SlotConfig,
     pub array: PhasedArrayConfig,
 }
@@ -62,6 +63,7 @@ impl Default for AntennaDesign {
             patch: PatchConfig::rogers_10ghz(),
             inverted_f: InvertedFConfig::bluetooth(),
             straight_arm: StraightArm::bluetooth(),
+            meandered_arm: MeanderedArm::bluetooth(),
             slot: SlotConfig::bluetooth(),
             array: PhasedArrayConfig::broadside_4x4(),
         }
@@ -100,11 +102,13 @@ impl AntennaDesign {
         (self.kind, self.array) = (AntennaKind::Array, config);
     }
 
-    /// Gives the inverted-F another shape, and keeps the sizes of the straight one.
+    /// Gives the inverted-F another shape, and keeps the sizes of the one it had.
     pub fn set_shape(&mut self, shape: InvertedFShape) {
         for shape in [self.inverted_f.shape, shape] {
-            if let InvertedFShape::Straight(arm) = shape {
-                self.straight_arm = arm;
+            match shape {
+                InvertedFShape::Straight(arm) => self.straight_arm = arm,
+                InvertedFShape::Meandered(arm) => self.meandered_arm = arm,
+                InvertedFShape::TiSwru120 => {}
             }
         }
         self.inverted_f.shape = shape;
@@ -162,7 +166,9 @@ impl Setup {
         };
         vec![
             single("Inverted-F for Bluetooth", InvertedFConfig::bluetooth().into()),
+            single("Meandered inverted-F for Bluetooth", InvertedFConfig::meandered_bluetooth().into()),
             single("Inverted-F of TI, SWRU120", InvertedFConfig::ti_cc2430db().into()),
+            single("Meandered inverted-F of TI, AN043", InvertedFConfig::ti_cc2511_dongle().into()),
             single("Slot for Bluetooth", SlotConfig::bluetooth().into()),
             single("Patch for 10.7 GHz", PatchConfig::rogers_10ghz().into()),
             array("Array of 4 × 4, straight up", PhasedArrayConfig::broadside_4x4()),
@@ -229,6 +235,28 @@ pub const ARM_SIZES: &[Size<StraightArm>] = &[
     Size { label: "Feed width", symbol: "Wf", help: "Of the leg that feeds the arm.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.feed_width_m },
     Size { label: "Feed clearance", symbol: "C", help: "Between the feed and the ground on top, on both sides.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.feed_clearance_m },
 ];
+
+pub const MEANDER_SIZES: &[Size<MeanderedArm>] = &[
+    Size { label: "Fold depth", symbol: "D", help: "How far the folds go down, from the underside of the arm. Deeper folds make the arm longer, so it resonates lower.", range_m: (0.2 * MM, 50.0 * MM), of: |c| &mut c.fold_depth_m },
+    Size { label: "Height", symbol: "H", help: "From the edge of the ground to the far side of the arm. Higher is a wider band.", range_m: (1.0 * MM, 50.0 * MM), of: |c| &mut c.height_m },
+    Size { label: "Arm width", symbol: "W", help: "Of the trace that the arm is made of.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.arm_width_m },
+    Size { label: "First run", symbol: "F", help: "From the ground leg to the far side of the trace that goes down into the first fold.", range_m: (1.0 * MM, 100.0 * MM), of: |c| &mut c.first_run_m },
+    Size { label: "Fold gap", symbol: "Gf", help: "Between the two sides of a fold.", range_m: (0.1 * MM, 20.0 * MM), of: |c| &mut c.fold_gap_m },
+    Size { label: "Top run", symbol: "T", help: "Of each run at the top after a fold, with the traces at its ends.", range_m: (0.3 * MM, 50.0 * MM), of: |c| &mut c.top_run_m },
+    Size { label: "Tip length", symbol: "Lt", help: "Of the open end, which goes down from the last run. Made too long, it can be cut on the real board to tune it.", range_m: (0.1 * MM, 50.0 * MM), of: |c| &mut c.tip_length_m },
+    Size { label: "Leg gap", symbol: "S", help: "Between the ground leg and the feed. It sets the impedance.", range_m: (0.1 * MM, 40.0 * MM), of: |c| &mut c.leg_gap_m },
+    Size { label: "Ground leg width", symbol: "Wg", help: "Of the leg that connects the arm to the ground.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.ground_leg_width_m },
+    Size { label: "Feed width", symbol: "Wf", help: "Of the leg that feeds the arm.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.feed_width_m },
+    Size { label: "Feed clearance", symbol: "C", help: "Between the feed and the ground on top, on both sides.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.feed_clearance_m },
+];
+
+/// The size that "Tune length" changes, as the forms name it.
+pub fn tuned_symbol(config: &AntennaConfig) -> &'static str {
+    match config {
+        AntennaConfig::InvertedF(InvertedFConfig { shape: InvertedFShape::Meandered(_), .. }) => "D",
+        _ => "L",
+    }
+}
 
 pub const INVERTED_F_BOARD_SIZES: &[Size<InvertedFConfig>] = &[
     Size { label: "Thickness", symbol: "h", help: "Of the board.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.board_thickness_m },
@@ -351,6 +379,12 @@ pub fn single_changes(from: &AntennaConfig, to: &AntennaConfig, unit: LengthUnit
         (AntennaConfig::InvertedF(a), AntennaConfig::InvertedF(b)) => {
             match (a.shape, b.shape) {
                 (InvertedFShape::Straight(a), InvertedFShape::Straight(b)) => changes.sizes(ARM_SIZES, &a, &b),
+                (InvertedFShape::Meandered(a), InvertedFShape::Meandered(b)) => {
+                    if a.folds != b.folds {
+                        changes.found.push(format!("{} → {} folds", a.folds, b.folds));
+                    }
+                    changes.sizes(MEANDER_SIZES, &a, &b);
+                }
                 (a, b) if a != b => changes.found.push("another shape".to_owned()),
                 _ => {}
             }
@@ -428,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sizes_of_a_straight_arm_come_back() {
+    fn the_sizes_of_an_arm_come_back() {
         let mut design = AntennaDesign::default();
         let arm = StraightArm { arm_length_m: 19.0 * MM, ..StraightArm::bluetooth() };
         design.inverted_f.shape = InvertedFShape::Straight(arm);
@@ -436,6 +470,11 @@ mod tests {
         assert_eq!(design.straight_arm, arm);
         design.set_shape(InvertedFShape::Straight(design.straight_arm));
         assert_eq!(design.inverted_f.shape, InvertedFShape::Straight(arm));
+
+        let meandered = MeanderedArm { folds: 3, ..MeanderedArm::bluetooth() };
+        design.set_shape(InvertedFShape::Meandered(meandered));
+        design.set_shape(InvertedFShape::TiSwru120);
+        assert_eq!((design.straight_arm, design.meandered_arm), (arm, meandered));
     }
 
     #[test]
@@ -454,6 +493,11 @@ mod tests {
         let mut inverted_f = InvertedFConfig::bluetooth();
         let before = AntennaConfig::from(inverted_f.clone());
         assert_eq!(single_changes(&patch.into(), &before, mm), ["another kind of antenna"]);
+        let meandered = |arm| AntennaConfig::from(InvertedFConfig { shape: InvertedFShape::Meandered(arm), ..InvertedFConfig::bluetooth() });
+        let arm = MeanderedArm::ti_an043();
+        let other = MeanderedArm { folds: 3, fold_depth_m: 2.0 * MM, ..arm };
+        assert_eq!(single_changes(&before, &meandered(arm), mm), ["another shape"]);
+        assert_eq!(single_changes(&meandered(arm), &meandered(other), mm), ["2 → 3 folds", "D 2.64 → 2.00 mm"]);
         inverted_f.set_target_hz(2.5e9);
         assert_eq!(single_changes(&before, &inverted_f.into(), mm), ["target 2.44 → 2.50 GHz"]);
 

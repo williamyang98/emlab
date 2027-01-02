@@ -20,8 +20,8 @@ use crate::{
     AntennaPage, SingleRun, Tab,
     array::steering_ui,
     design::{
-        ARM_SIZES, ARRAY_BOARD_SIZES, ARRAY_PATCH_SIZES, AntennaKind, INVERTED_F_BOARD_SIZES, PATCH_BOARD_SIZES, PATCH_SIZES,
-        SLOT_BOARD_SIZES, SLOT_FEED_SIZES, SLOT_LAYER_SIZES, SLOT_SIZES, Setup, Size,
+        ARM_SIZES, ARRAY_BOARD_SIZES, ARRAY_PATCH_SIZES, AntennaKind, INVERTED_F_BOARD_SIZES, MEANDER_SIZES, PATCH_BOARD_SIZES,
+        PATCH_SIZES, SLOT_BOARD_SIZES, SLOT_FEED_SIZES, SLOT_LAYER_SIZES, SLOT_SIZES, Setup, Size, tuned_symbol,
     },
     drawing::Drawing,
     plots,
@@ -302,29 +302,40 @@ impl AntennaPage {
         let problem = |c: &antenna_3d::InvertedFConfig| c.validate().err();
         self.sizes_panel(ui, "Inverted-F", true, |page, ui| {
             let mut cells = Cells::new(ui, "antenna");
-            let straight = InvertedFShape::Straight(page.design.straight_arm);
-            let is_ti = page.design.inverted_f.shape == InvertedFShape::TiSwru120;
-            let shape = if is_ti { InvertedFShape::TiSwru120 } else { page.design.inverted_f.shape };
-            let straight = if is_ti { straight } else { shape };
+            // Each shape as it is now, or else as it was before another one was picked
+            let mut picked = page.design.inverted_f.shape;
+            let (straight, meandered) = match picked {
+                InvertedFShape::Straight(arm) => (arm, page.design.meandered_arm),
+                InvertedFShape::Meandered(arm) => (page.design.straight_arm, arm),
+                InvertedFShape::TiSwru120 => (page.design.straight_arm, page.design.meandered_arm),
+            };
             let options = [
-                (straight, "Straight".to_owned()),
+                (InvertedFShape::Straight(straight), "Straight".to_owned()),
+                (InvertedFShape::Meandered(meandered), "Meandered".to_owned()),
                 (InvertedFShape::TiSwru120, "SWRU120".to_owned()),
             ];
-            let help = "A straight arm with sizes of your own, or the folded one for 2.4 GHz that Texas Instruments published as SWRU120.";
-            let mut picked = shape;
+            let help = "A straight arm, or a folded one that takes less of the board. SWRU120 is the one for 2.4 GHz that \
+                        Texas Instruments published, whose sizes are fixed.";
             if cells.choice(ui, "Shape", help, &mut picked, &options) {
                 page.design.set_shape(picked);
             }
-            if let InvertedFShape::Straight(arm) = page.design.inverted_f.shape {
-                cells.end_row();
-                let (mut edited, config) = (arm, page.design.inverted_f.clone());
-                let first = antenna_3d::StraightArm::bluetooth();
-                let problem = |arm: &antenna_3d::StraightArm| {
-                    let shape = InvertedFShape::Straight(*arm);
-                    antenna_3d::InvertedFConfig { shape, ..config.clone() }.validate().err()
-                };
-                sizes_ui(ui, &mut cells, page.unit, ARM_SIZES, &mut edited, &first, problem);
-                page.design.inverted_f.shape = InvertedFShape::Straight(edited);
+            let config = page.design.inverted_f.clone();
+            let problem = |shape| antenna_3d::InvertedFConfig { shape, ..config.clone() }.validate().err();
+            match &mut page.design.inverted_f.shape {
+                InvertedFShape::Straight(arm) => {
+                    cells.end_row();
+                    let first = antenna_3d::StraightArm::bluetooth();
+                    sizes_ui(ui, &mut cells, page.unit, ARM_SIZES, arm, &first, |arm| problem(InvertedFShape::Straight(*arm)));
+                }
+                InvertedFShape::Meandered(arm) => {
+                    let help = "How often the arm goes down and up again. More folds make it longer, so it resonates lower.";
+                    let field = DragValue::new(&mut arm.folds).speed(0.05).range(1..=antenna_3d::MAX_FOLDS);
+                    number_ui(ui, &mut cells, ("Folds", "N"), help, field);
+                    cells.end_row();
+                    let first = antenna_3d::MeanderedArm::bluetooth();
+                    sizes_ui(ui, &mut cells, page.unit, MEANDER_SIZES, arm, &first, |arm| problem(InvertedFShape::Meandered(*arm)));
+                }
+                InvertedFShape::TiSwru120 => {}
             }
             cells
         });
@@ -524,7 +535,8 @@ impl AntennaPage {
             Ok(found) => found,
         };
         let (from, to) = (self.unit.format(found.from_m), self.unit.format(found.to_m));
-        let change = if from == to { format!("L stays at {to}") } else { format!("L {from} → {to}") };
+        let symbol = tuned_symbol(&outcome.config);
+        let change = if from == to { format!("{symbol} stays at {to}") } else { format!("{symbol} {from} → {to}") };
         let resonance = format!("{:.3} GHz", found.resonance_hz / GHZ);
         if found.is_reached {
             let runs = if found.runs == 1 { "1 run".to_owned() } else { format!("{} runs", found.runs) };
@@ -544,11 +556,17 @@ impl AntennaPage {
         let Some(config) = self.design.single() else { return };
         let cannot = match validation {
             Err(why) => Some(why.as_str()),
-            Ok(()) if config.length_m().is_none() => Some("The sizes of this antenna are given. Pick the straight shape to tune it"),
+            Ok(()) if config.length_m().is_none() => Some("The sizes of this antenna are given. Pick another shape to tune it"),
             Ok(()) => None,
         };
-        let help = "Change the length L until the antenna resonates at the target. All other sizes stay. It takes a few runs \
-                    in 3D, and an edit ends it.";
+        let what = match tuned_symbol(&config) {
+            "L" => "length L".to_owned(),
+            symbol => format!("length of the arm, by the depth {symbol} of its folds,"),
+        };
+        let help = format!(
+            "Change the {what} until the antenna resonates at the target. All other sizes stay. It takes a few runs in 3D, and \
+             an edit ends it."
+        );
         let mut response = ui.add_enabled(cannot.is_none(), egui::Button::new("Tune length")).on_hover_text(help);
         if let Some(why) = cannot {
             response = response.on_disabled_hover_text(why);
@@ -628,7 +646,7 @@ impl AntennaPage {
                 let config = &design.inverted_f;
                 facts_ui(ui, &[
                     ("Quarter of a wavelength", unit.format(0.25 * C0_SI / config.target_hz)),
-                    ("Arm and height", unit.format(config.shape.length_m() + config.shape.height_m())),
+                    ("Arm and height", unit.format(config.shape.arm_length_m() + config.shape.height_m())),
                     ("Board", format!("{} × {}", unit.format(config.board_width_m), unit.format(config.board_length_m()))),
                 ]);
             }

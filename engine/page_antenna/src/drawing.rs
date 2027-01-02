@@ -1,6 +1,6 @@
 //! The antenna from above, to scale. It shows the shapes that are simulated, so it can't differ from them.
 
-use antenna_3d::{AntennaConfig, SlotConfig, SlotFeed};
+use antenna_3d::{AntennaConfig, InvertedFShape, SlotConfig, SlotFeed};
 use ec_fdtd_3d::{ContinuousScene, SceneId};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};
@@ -281,16 +281,34 @@ fn single_views(config: &AntennaConfig) -> Vec<View> {
                 minor("Gs", [0.0, away(0.5)], [start, away(0.5)]),
                 minor("Ge", [start + 0.3 * shape.length_m(), top], [start + 0.3 * shape.length_m(), end]),
             ];
-            if let antenna_3d::InvertedFShape::Straight(arm) = shape {
+            let legs_and_arm = match shape {
+                InvertedFShape::Straight(arm) => Some((arm.ground_leg_width_m, 0.7 * arm.arm_length_m, arm.arm_width_m)),
+                InvertedFShape::Meandered(arm) => Some((arm.ground_leg_width_m, 0.5 * arm.first_run_m, arm.arm_width_m)),
+                InvertedFShape::TiSwru120 => None,
+            };
+            if let Some((leg_width, on_arm, arm_width)) = legs_and_arm {
                 let (feed, gap) = (shape.feed_m(), shape.ground_gap_m());
-                let leg = start + arm.ground_leg_width_m;
-                let at = start + 0.7 * arm.arm_length_m;
+                let (leg, at) = (start + leg_width, start + on_arm);
                 dimensions.extend([
                     size("S", [leg, away(0.35)], [start + feed.0, away(0.35)], Vec2::ZERO),
-                    minor("W", [at, top - arm.arm_width_m], [at, top]),
+                    minor("W", [at, top - arm_width], [at, top]),
                     minor("Wg", [start, away(0.35)], [leg, away(0.35)]),
                     minor("Wf", [start + feed.0, away(0.35)], [start + feed.1, away(0.35)]),
                     minor("C", [start + feed.1, away(-0.15)], [start + gap.1, away(-0.15)]),
+                ]);
+            }
+            if let InvertedFShape::Meandered(arm) = shape {
+                let (width, underside) = (arm.arm_width_m, top - arm.arm_width_m);
+                // The first fold, and the run after it
+                let down = start + arm.first_run_m;
+                let up = down + arm.fold_gap_m;
+                let in_fold = 0.5 * (down + up);
+                dimensions.extend([
+                    size("D", [in_fold, underside], [in_fold, underside - arm.fold_depth_m], Vec2::ZERO),
+                    minor("F", [start, top - 0.5 * width], [down, top - 0.5 * width]),
+                    minor("Gf", [down, top - 0.5 * width], [up, top - 0.5 * width]),
+                    minor("T", [up, top - 0.5 * width], [up + arm.top_run_m, top - 0.5 * width]),
+                    minor("Lt", [arm_end - 0.5 * width, underside], [arm_end - 0.5 * width, underside - arm.tip_length_m]),
                 ]);
             }
             let antenna = Area { min: [0.0, (edge - 0.8 * shape.height_m()).max(0.0)], max: [c.board_width_m, end] };
@@ -357,7 +375,7 @@ fn array_view(c: &PhasedArrayConfig) -> View {
 mod tests {
     use super::*;
     use crate::design::{
-        ARM_SIZES, ARRAY_BOARD_SIZES, ARRAY_PATCH_SIZES, INVERTED_F_BOARD_SIZES, PATCH_BOARD_SIZES, PATCH_SIZES,
+        ARM_SIZES, ARRAY_BOARD_SIZES, ARRAY_PATCH_SIZES, INVERTED_F_BOARD_SIZES, MEANDER_SIZES, PATCH_BOARD_SIZES, PATCH_SIZES,
         SLOT_BOARD_SIZES, SLOT_FEED_SIZES, SLOT_SIZES, Setup, Size,
     };
 
@@ -383,8 +401,10 @@ mod tests {
                 }
                 AntennaKind::InvertedF => {
                     check(&drawing, INVERTED_F_BOARD_SIZES, &design.inverted_f);
-                    if let antenna_3d::InvertedFShape::Straight(arm) = &design.inverted_f.shape {
-                        check(&drawing, ARM_SIZES, arm);
+                    match &design.inverted_f.shape {
+                        InvertedFShape::Straight(arm) => check(&drawing, ARM_SIZES, arm),
+                        InvertedFShape::Meandered(arm) => check(&drawing, MEANDER_SIZES, arm),
+                        InvertedFShape::TiSwru120 => {}
                     }
                 }
                 AntennaKind::Slot => {

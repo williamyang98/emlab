@@ -2,12 +2,10 @@
 
 The Antenna page (`engine/page_antenna`) has a patch, an inverted-F, a slot and a phased array. The first three are designs of
 `engine/antenna_3d`: an `AntennaConfig` in, S11 and the far field out. "Tune length" changes the length until the antenna resonates
-at the target. Still missing are an antenna that takes less room, and Python.
+at the target. Only Python is still missing.
 
 ## Step E: extras
 
-- **A meandered inverted-F**, which takes less of the board. Where: a shape of `InvertedFShape` in `antenna_3d/src/inverted_f.rs`. Texas Instruments
-  and NXP publish some with their sizes. Done when it has a measurement beside it like the straight one.
 - **Python.** `em_lab` has the array, but not the antennas of `antenna_3d`, which breaks a rule of the
   [Architecture](../guide/architecture#the-python-library). Done when `em_lab.antenna_3d` has every step of the pipeline, and
   `demo_patch_antenna.py` uses it instead of its own patch.

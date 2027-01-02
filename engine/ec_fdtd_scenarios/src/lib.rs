@@ -279,6 +279,7 @@ pub enum ScenarioId {
     PlanarArraySteered30x45,
     PatchAntenna10Ghz,
     InvertedFAntenna2p4Ghz,
+    MeanderedInvertedFAntenna2p4Ghz,
     SlotAntenna10Ghz,
     MeshConvergenceGraded,
     MeshConvergenceFiner,
@@ -312,7 +313,7 @@ pub enum ScenarioId {
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 61] = [
+    pub const ALL: [Self; 62] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -344,6 +345,7 @@ impl ScenarioId {
         Self::PlanarArraySteered30x45,
         Self::PatchAntenna10Ghz,
         Self::InvertedFAntenna2p4Ghz,
+        Self::MeanderedInvertedFAntenna2p4Ghz,
         Self::SlotAntenna10Ghz,
         Self::MeshConvergenceGraded,
         Self::MeshConvergenceFiner,
@@ -411,6 +413,7 @@ impl ScenarioId {
             Self::PlanarArraySteered30x45 => &planar_phased_array::PLANAR_STEERED_30X45,
             Self::PatchAntenna10Ghz => &patch_antenna::PATCH_10GHZ,
             Self::InvertedFAntenna2p4Ghz => &inverted_f_antenna::TI_2_4GHZ,
+            Self::MeanderedInvertedFAntenna2p4Ghz => &inverted_f_antenna::TI_MEANDERED_2_4GHZ,
             Self::SlotAntenna10Ghz => &slot_antenna::SLOT_10GHZ,
             Self::MeshConvergenceGraded => &terminated_line::GRADED,
             Self::MeshConvergenceFiner => &terminated_line::FINER,
@@ -819,6 +822,7 @@ mod registry_tests {
             ScenarioId::SteppedImpedanceSParams,
             ScenarioId::PatchAntenna10Ghz,
             ScenarioId::InvertedFAntenna2p4Ghz,
+            ScenarioId::MeanderedInvertedFAntenna2p4Ghz,
             ScenarioId::SlotAntenna10Ghz,
         ] {
             assert!(decays(id), "{id:?}");

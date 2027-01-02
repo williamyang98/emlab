@@ -1,8 +1,10 @@
 # Antennas
 
-One antenna is compared with a measurement. The others are only compared with textbook formulas, which are estimates for an ideal antenna. So their limits are wide, and a pass says that a result is sensible, not that it is exact.
+Two antennas are compared with measurements. The others are only compared with textbook formulas, which are estimates for an ideal antenna. So their limits are wide, and a pass says that a result is sensible, not that it is exact.
 
-## Against a measurement
+## Against measurements
+
+### A straight inverted-F
 
 The [2.4 GHz inverted-F antenna](https://www.ti.com/lit/pdf/swru120) that Texas Instruments published, with its S11 on a real board of FR4.
 
@@ -17,6 +19,21 @@ The [2.4 GHz inverted-F antenna](https://www.ti.com/lit/pdf/swru120) that Texas 
 **The difference is within what we don't know about the board.** The report gives the sizes of the antenna and the thickness of the board, but not the size of the board or the εr of its FR4. We measured the board in a photo, and assumed an εr of 4.4. Other values that are just as likely move the resonance by 1 %, and the cells by half a percent. What we know, what we assumed and how much it matters is in `data/measured/ti_inverted_f`.
 
 **The gain says the least.** TI measured it with the radio chip as the source, in three planes only.
+
+### A meandered inverted-F
+
+A [smaller antenna of Texas Instruments](https://www.ti.com/lit/pdf/swra117) for 2.4 GHz, with a folded arm, on the board of a USB stick.
+
+| Result | Measured | Ours | Difference | Limit |
+| --- | --- | --- | --- | --- |
+| Resonance | 2.494 GHz | 2.477 GHz | −0.7 % | 4 % |
+| Below −10 dB from | 2.410 GHz | 2.341 GHz | −2.9 % | 5 % |
+| Below −10 dB to | 2.567 GHz | 2.583 GHz | +0.6 % | 5 % |
+| Highest S11 in the Bluetooth band | −9.5 dB | −13.9 dB | −4.4 dB | Below −10 dB |
+
+**That the resonance is this close is partly luck.** The report has all sizes of the antenna, but not how thick the board is. We assumed 1 mm. With 0.8 or 1.2 mm, the resonance is at 2.57 or 2.41 GHz, which is 3 % off to either side. The USB plug acts as more ground, and ours is only a longer board in its place.
+
+**Our band is wider than the measured one.** TI also measured the same board with a strip for test pins beside it, and that curve is closer to ours: 2.347 to 2.590 GHz around 2.477 GHz. We had picked the one without the strip before we had a result, as our board doesn't have it either. What we know and what we assumed is in `data/measured/ti_meandered_inverted_f`.
 
 ## Single antennas at 10 GHz
 
@@ -98,8 +115,8 @@ A steered beam falls short by 3 to 4°. That is expected: each patch sends most 
 
 ## What is missing
 
-- **A measured efficiency.** The loss of a board is checked against a formula for the patch, and only against itself for the others.
-- **A second measured antenna**, best of all one whose board is described completely, and a measured pattern.
+- **A measured efficiency.** The loss of a board is checked against a formula for the patch, and only against itself for the others. Texas Instruments has [one for its straight inverted-F](https://www.ti.com/lit/pdf/swra328), 94 % on another board. In a trial we got 89 % there, but a band of 100 MHz instead of 280 MHz. So our model isn't that board, and this proves nothing yet. Its ground is cut open around the feed, which ours isn't.
+- **A measured antenna whose board is described completely**, and a measured pattern.
 - **A measured slot on a board.** We found none whose sizes are given completely.
 - **A second solver.** None of our others can do antennas, so a result of another program would help too.
 - **How strongly the patches of an array affect each other.** No test checks it.
@@ -109,8 +126,8 @@ A steered beam falls short by 3 to 4°. That is expected: each patch sends most 
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/ec_fdtd_scenarios/src/cases/patch_antenna.rs` | Patch | No, needs a GPU |
-| `engine/ec_fdtd_scenarios/src/cases/inverted_f_antenna.rs` | Inverted-F, against the measurement | No, needs a GPU |
-| `engine/antenna_3d/tests/antenna_pipeline.rs` | The steps by hand give the same as in one call, and the runs are long enough. The inverted-F and the slot for Bluetooth cover their band, and the stub of the slot does what its formula says. A patch, an inverted-F and a slot that are 5 to 15 % off are tuned to within 0.5 % of their target. Without losses all power is radiated, and the losses of a patch cost what its formula says | Meshes only |
+| `engine/ec_fdtd_scenarios/src/cases/inverted_f_antenna.rs` | The straight and the meandered inverted-F, against their measurements | No, needs a GPU |
+| `engine/antenna_3d/tests/antenna_pipeline.rs` | The steps by hand give the same as in one call, and the runs are long enough. Both inverted-Fs and the slot for Bluetooth cover their band, and the stub of the slot does what its formula says. A patch, two inverted-Fs and a slot that are 5 to 15 % off are tuned to within 0.5 % of their target. Without losses all power is radiated, and the losses of a patch cost what its formula says | Meshes only |
 | `engine/ec_fdtd_scenarios/src/cases/slot_antenna.rs` | Slot in a plate | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/planar_phased_array.rs` | Arrays | No, needs a GPU |
 | `engine/phased_array_3d/tests/phased_array_pipeline.rs` | Arrays of 2 × 2 and 4 × 4, from the array design | Meshes only |

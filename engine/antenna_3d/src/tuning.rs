@@ -6,7 +6,7 @@
 use gpu_common::GpuContext;
 use rf_math::{Monotonicity, ParamSearch, SearchDesign, SearchSpec};
 
-use crate::{AntennaConfig, AntennaResults, InvertedFShape, simulate_antenna};
+use crate::{AntennaConfig, AntennaResults, InvertedFConfig, InvertedFShape, simulate_antenna};
 
 /// How far the resonance may end up from the target, as a part of it.
 const TOLERANCE: f64 = 0.004;
@@ -19,7 +19,7 @@ const FALLS_AS_POWER: f64 = 0.75;
 /// What is changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AntennaParam {
-    /// Of the patch, the arm or the slot.
+    /// Of the patch, the arm or the slot. An arm with folds gets longer by deeper ones.
     Length,
 }
 
@@ -42,6 +42,7 @@ impl AntennaConfig {
             Self::Patch(config) => Some(&mut config.patch_length_m),
             Self::InvertedF(config) => match &mut config.shape {
                 InvertedFShape::Straight(arm) => Some(&mut arm.arm_length_m),
+                InvertedFShape::Meandered(arm) => Some(&mut arm.fold_depth_m),
                 InvertedFShape::TiSwru120 => None,
             },
             Self::Slot(config) => Some(&mut config.slot_length_m),
@@ -60,7 +61,14 @@ impl AntennaConfig {
         let target_hz = self.target_hz();
         let spec =
             SearchSpec::new(&base, AntennaParam::Length, AntennaTarget::Resonance, target_hz, TOLERANCE * target_hz);
-        ParamSearch::from_base(&base, spec, -FALLS_AS_POWER * target_hz / length_m)
+        // A fold that is deeper is longer on the way down and on the way up
+        let grows_by = match &self {
+            Self::InvertedF(InvertedFConfig { shape: shape @ InvertedFShape::Meandered(arm), .. }) => {
+                2.0 * arm.folds as f64 / shape.arm_length_m()
+            }
+            _ => 1.0 / length_m,
+        };
+        ParamSearch::from_base(&base, spec, -FALLS_AS_POWER * target_hz * grows_by)
     }
 
     fn with_length(&self, length_m: f64) -> Self {
