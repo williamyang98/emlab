@@ -1,9 +1,11 @@
 //! The 3D run with its workbench, made when it is first needed.
 
 use egui_wgpu::RenderState;
+use gpu_common::GpuContext;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::{
     app::VisualiserUi,
+    driver::WorkbenchPage,
     profiler_panel::SharedProfiler,
     solver_report::{SolverReport, SolverState, Starts, report_solver},
     ui::{self, OtherParts, icon_text, icons},
@@ -14,19 +16,17 @@ use crate::{FdtdDriver, Fit, Solver3d, short_list};
 /// The button of a page that starts its design in 3D.
 pub const RUN_3D: &str = "Run 3D";
 
-/// The [`FdtdDriver`] in the shell of the 3D Workbench. It is only made when it is first needed, so that the page opens
-/// sooner, and the other solver also works where 3D can't.
-pub struct Lazy3d<S: Solver3d> {
+/// The shell of the 3D Workbench around a driver. It is only made when it is first needed, so that the page opens sooner,
+/// and the rest of it also works where 3D can't.
+pub struct LazyShell<D: WorkbenchPage> {
     render_state: RenderState,
-    shell: Option<VisualiserUi<FdtdDriver<S>>>,
-    /// Why there is none, and for which design.
-    error: Option<(S::Design, String)>,
+    shell: Option<VisualiserUi<D>>,
     profiler: SharedProfiler,
 }
 
-impl<S: Solver3d> Lazy3d<S> {
+impl<D: WorkbenchPage> LazyShell<D> {
     pub fn new(render_state: &RenderState) -> Self {
-        Self { render_state: render_state.clone(), shell: None, error: None, profiler: SharedProfiler::default() }
+        Self { render_state: render_state.clone(), shell: None, profiler: SharedProfiler::default() }
     }
 
     pub fn set_profiler(&mut self, profiler: SharedProfiler) {
@@ -36,37 +36,101 @@ impl<S: Solver3d> Lazy3d<S> {
         }
     }
 
-    pub fn driver(&self) -> Option<&FdtdDriver<S>> {
+    pub fn driver(&self) -> Option<&D> {
         self.shell.as_ref().map(VisualiserUi::driver)
     }
 
-    pub fn driver_mut(&mut self) -> Option<&mut FdtdDriver<S>> {
+    pub fn driver_mut(&mut self) -> Option<&mut D> {
         self.shell.as_mut().map(VisualiserUi::driver_mut)
+    }
+
+    /// Makes the shell with what `make_driver` gives, unless there is one.
+    pub fn need(
+        &mut self,
+        make_driver: impl FnOnce(wgpu::Device, wgpu::Queue) -> Result<D, String>,
+        gpu_of: impl FnOnce(&D) -> GpuContext,
+    ) -> Result<(), String> {
+        if self.shell.is_some() {
+            return Ok(());
+        }
+        let RenderState { device, queue, .. } = &self.render_state;
+        let driver = make_driver(device.clone(), queue.clone())?;
+        let gpu = gpu_of(&driver);
+        let mut shell = VisualiserUi::with_driver(device.clone(), driver);
+        shell.set_inspector_gpu(gpu);
+        shell.on_egui_init(&mut self.render_state.renderer.write(), self.render_state.target_format);
+        shell.set_profiler(self.profiler.clone());
+        self.shell = Some(shell);
+        Ok(())
+    }
+
+    /// Lets the run go on while something else shows.
+    pub fn advance(&mut self, ctx: &egui::Context) {
+        if let Some(shell) = &mut self.shell {
+            shell.advance(ctx);
+        }
+    }
+
+    /// The 3D Workbench, with the tabs of `parts` in its bar. Returns which of those was clicked.
+    pub fn workbench_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        parts: OtherParts,
+        render_state: Option<&RenderState>,
+    ) -> Option<usize> {
+        let shell = self.shell.as_mut()?;
+        shell.set_other_parts(parts);
+        shell.render_ui(ui);
+        if let Some(render_state) = render_state {
+            shell.sync_renderer(&mut render_state.renderer.write());
+        }
+        shell.take_picked_part()
+    }
+
+    /// In place of the workbench, while there is none, and `why`. Returns whether to try again.
+    pub fn missing_ui(ui: &mut egui::Ui, why: Option<&str>) -> bool {
+        ui::panel(ui, "3D Workbench", |ui| {
+            ui.label(icon_text(icons::ICON_ERROR, why.unwrap_or("3D isn't ready.")));
+            ui.button("Try again").clicked()
+        })
+    }
+}
+
+/// The [`FdtdDriver`] in its [`LazyShell`].
+pub struct Lazy3d<S: Solver3d> {
+    shell: LazyShell<FdtdDriver<S>>,
+    /// Why there is none, and for which design.
+    error: Option<(S::Design, String)>,
+}
+
+impl<S: Solver3d> Lazy3d<S> {
+    pub fn new(render_state: &RenderState) -> Self {
+        Self { shell: LazyShell::new(render_state), error: None }
+    }
+
+    pub fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.shell.set_profiler(profiler);
+    }
+
+    pub fn driver(&self) -> Option<&FdtdDriver<S>> {
+        self.shell.driver()
+    }
+
+    pub fn driver_mut(&mut self) -> Option<&mut FdtdDriver<S>> {
+        self.shell.driver_mut()
     }
 
     /// The driver with `design` in it. Makes it, unless there is one. `None` if that fails, which [`Self::error`] then
     /// explains.
     pub fn need(&mut self, design: &S::Design, unit: LengthUnit) -> Option<&mut FdtdDriver<S>> {
-        if self.shell.is_none() {
-            match self.make(design) {
-                Ok(shell) => (self.shell, self.error) = (Some(shell), None),
-                Err(why) => self.error = Some((design.clone(), why)),
-            }
-        }
+        let make = |device, queue| {
+            S::validate(design)?;
+            FdtdDriver::new(device, queue, design.clone())
+        };
+        let made = self.shell.need(make, |driver| driver.gpu_context().clone());
+        self.error = made.err().map(|why| (design.clone(), why));
         self.sync(design, unit);
         self.driver_mut()
-    }
-
-    fn make(&self, design: &S::Design) -> Result<VisualiserUi<FdtdDriver<S>>, String> {
-        let RenderState { device, queue, .. } = &self.render_state;
-        S::validate(design)?;
-        let driver = FdtdDriver::new(device.clone(), queue.clone(), design.clone())?;
-        let gpu = driver.gpu_context().clone();
-        let mut shell = VisualiserUi::with_driver(device.clone(), driver);
-        shell.set_inspector_gpu(gpu);
-        shell.on_egui_init(&mut self.render_state.renderer.write(), self.render_state.target_format);
-        shell.set_profiler(self.profiler.clone());
-        Ok(shell)
     }
 
     /// Hands the design to the driver, if there is one. Call it once a frame. Also reports how 3D is doing, so a page has
@@ -97,7 +161,7 @@ impl<S: Solver3d> Lazy3d<S> {
         } else if let Some(why) = self.error() {
             SolverState::Failed(why.to_owned())
         } else {
-            let latest = self.driver().and_then(FdtdDriver::latest);
+            let latest = self.driver().and_then(|driver| driver.latest_like(design));
             latest.map_or(SolverState::NotStarted, |(solved, _)| SolverState::Outdated(changes(solved)))
         }
     }
@@ -116,7 +180,7 @@ impl<S: Solver3d> Lazy3d<S> {
     pub fn fit(&self, design: &S::Design) -> Fit {
         let driver = self.driver();
         Fit::new(
-            driver.is_some_and(|d| d.latest().is_some()),
+            driver.is_some_and(|d| d.latest_like(design).is_some()),
             driver.is_some_and(|d| d.results_of(design).is_some()),
         )
     }
@@ -131,35 +195,23 @@ impl<S: Solver3d> Lazy3d<S> {
         self.start_error().or_else(|| self.driver()?.error())
     }
 
-    /// Lets the run go on while something else shows.
+    /// See [`LazyShell::advance`].
     pub fn advance(&mut self, ctx: &egui::Context) {
-        if let Some(shell) = &mut self.shell {
-            shell.advance(ctx);
-        }
+        self.shell.advance(ctx);
     }
 
-    /// The 3D Workbench, with the tabs of `parts` in its bar. Returns which of those was clicked.
+    /// See [`LazyShell::workbench_ui`].
     pub fn workbench_ui(
         &mut self,
         ui: &mut egui::Ui,
         parts: OtherParts,
         render_state: Option<&RenderState>,
     ) -> Option<usize> {
-        let shell = self.shell.as_mut()?;
-        shell.set_other_parts(parts);
-        shell.render_ui(ui);
-        if let Some(render_state) = render_state {
-            shell.sync_renderer(&mut render_state.renderer.write());
-        }
-        shell.take_picked_part()
+        self.shell.workbench_ui(ui, parts, render_state)
     }
 
-    /// In place of the workbench, while there is none. Returns whether to try again.
+    /// See [`LazyShell::missing_ui`].
     pub fn missing_ui(&self, ui: &mut egui::Ui) -> bool {
-        ui::panel(ui, "3D Workbench", |ui| {
-            let why = self.start_error().unwrap_or("3D isn't ready.");
-            ui.label(icon_text(icons::ICON_ERROR, why));
-            ui.button("Try again").clicked()
-        })
+        LazyShell::<FdtdDriver<S>>::missing_ui(ui, self.start_error())
     }
 }

@@ -12,6 +12,7 @@
 pub mod config;
 pub mod inverted_f;
 pub mod patch;
+pub mod report;
 pub mod results;
 pub mod runner;
 

@@ -17,10 +17,10 @@ use std::{
 use app_assistant::window::Agents;
 use egui::{Rect, accesskit::Role, pos2};
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
+use page_antenna::{AntennaPage, design::AntennaKind};
 use page_line::LinePage;
 use page_pcb::PcbImportPage;
 use page_via::{Tab, ViaPage};
-use phased_array_3d::PhasedArray3dPage;
 use visualiser_ui::{kittest, ui::{Palette, theme}};
 use workbench_app::app::{PageId, WorkbenchApp};
 
@@ -213,19 +213,33 @@ fn gpu_transmission_line() {
     save(h, "transmission_line");
 }
 
+/// An antenna for Bluetooth, with its results.
+#[test]
+#[ignore = "readme: redraws a screenshot"]
+fn gpu_antenna() {
+    let mut h = open(AntennaPage::new, AntennaPage::ui);
+    h.state_mut().run_3d();
+    step_until(&mut h, |h| h.state().going_3d().is_none());
+    save(h, "antenna");
+}
+
 /// Where an array of 4 x 4 patches radiates to, as a lobe in 3D.
 #[test]
 #[ignore = "readme: redraws a screenshot"]
-fn gpu_phased_array_3d() {
-    let mut h = open(|rs| PhasedArray3dPage::new(rs).unwrap(), PhasedArray3dPage::ui);
+fn gpu_phased_array() {
+    let mut h = open(AntennaPage::new, AntennaPage::ui);
+    h.state_mut().design_mut().kind = AntennaKind::Array;
+    h.run_steps(3);
     press(&mut h, Role::Button, "30°, 45°");
-    h.run_steps(60);
-    press(&mut h, Role::Tab, "Workbench");
+    h.state_mut().run_3d();
+    step_until(&mut h, |h| h.state().going_3d().is_none());
+    h.state_mut().show(page_antenna::Tab::Workbench3d);
+    h.run_steps(3);
     press(&mut h, Role::CheckBox, "Show Labels");
     press(&mut h, Role::CheckBox, "Show Inspector Gizmos");
     press(&mut h, Role::CheckBox, "Show 3D Volume");
     zoom_in(&mut h, "3D scene", 1.5);
-    save(h, "phased_array_3d");
+    save(h, "phased_array");
 }
 
 /// The app, with a ring around something.

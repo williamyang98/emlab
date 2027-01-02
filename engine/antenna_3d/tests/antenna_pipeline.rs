@@ -26,6 +26,7 @@ fn impossible_patches_are_refused() {
         PatchConfig { feed_width_m: 1.1 * good.patch_width_m, ..good.clone() },
         PatchConfig { epsilon_r: 0.9, ..good.clone() },
         PatchConfig { epsilon_r: f64::NAN, ..good.clone() },
+        PatchConfig { f_max_hz: good.target_hz, ..good.clone() },
     ] {
         assert!(bad.validate().is_err() && bad.build().is_err(), "{bad:?}");
     }
@@ -50,6 +51,20 @@ fn impossible_inverted_fs_are_refused() {
     ] {
         assert!(bad.validate().is_err() && bad.build().is_err(), "{bad:?}");
     }
+    let mut other = good;
+    other.set_target_hz(5.5e9);
+    other.validate().unwrap();
+}
+
+#[test]
+fn only_the_target_of_a_patch_changes_no_results() {
+    let patch = PatchConfig::rogers_10ghz();
+    let config = AntennaConfig::from(patch.clone());
+    assert!(config.gives_the_same(&PatchConfig { target_hz: 9.0e9, ..patch.clone() }.into()));
+    assert!(!config.gives_the_same(&PatchConfig { patch_length_m: 9.1e-3, ..patch }.into()));
+    let inverted_f = InvertedFConfig::bluetooth();
+    let other = InvertedFConfig { target_hz: 2.5e9, ..inverted_f.clone() };
+    assert!(!AntennaConfig::from(inverted_f).gives_the_same(&other.into()), "its S11 is given around the target");
 }
 
 #[test]
@@ -145,7 +160,21 @@ async fn gpu_the_steps_by_hand_give_what_the_shortcut_gives_also_after_a_reset()
     }
 }
 
-/// With 0.71 ns, the band of the patch was half again too wide.
+/// With 0.71 ns, the band of the patch is half again too wide.
+#[pollster::test]
+async fn gpu_a_run_says_if_it_was_too_short() {
+    let ctx = get_test_context().await;
+    let (patch, inverted_f) = (PatchConfig::rogers_10ghz(), InvertedFConfig::bluetooth());
+    for config in [
+        AntennaConfig::from(PatchConfig { run_duration_s: 0.71e-9, ..patch }),
+        InvertedFConfig { run_duration_s: 1.5e-9, ..inverted_f }.into(),
+    ] {
+        let results = simulate_antenna(&ctx, config).await.unwrap();
+        println!("drift {:?}", results.s11_drift);
+        assert_eq!(results.was_long_enough(), Some(false));
+    }
+}
+
 #[pollster::test]
 async fn gpu_the_default_runs_are_long_enough() {
     let ctx = get_test_context().await;
@@ -158,6 +187,8 @@ async fn gpu_the_default_runs_are_long_enough() {
         let mut bands = Vec::new();
         for config in [config, longer] {
             let results = simulate_antenna(&ctx, config).await.unwrap();
+            println!("drift {:?}", results.s11_drift);
+            assert_eq!(results.was_long_enough(), Some(true));
             bands.push(results.resonance().unwrap().bandwidth_hz().unwrap());
         }
         println!("{bands:?}");

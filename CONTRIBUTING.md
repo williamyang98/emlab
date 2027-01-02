@@ -34,7 +34,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/line_design` | Shared design of a trace or pair: config, presets, sizes to search over, and the settings of its 2D and 3D solver |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
 | `engine/via_3d` | Design: vias, in 3D, with their optimiser |
-| `engine/antenna_3d` | Design: single antennas on a board, in 3D: a patch and an inverted-F. Without a page so far |
+| `engine/antenna_3d` | Design: single antennas on a board, in 3D: a patch and an inverted-F |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
 | `engine/planar_mom` | What hatched planes change on a line: a planar method of moments (MoM) for one period of the hatch, on the CPU, as a job of `job_pool` |
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair, with solid or hatched planes |
@@ -54,10 +54,11 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
 | `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |
-| `engine/design_runs` | What the pages of a design with two solvers share: a quick one that follows the edits, and 3D runs (`Following`, `FdtdDriver`) |
+| `engine/design_runs` | What the pages of designs share: a quick solver that follows the edits, and 3D runs (`Following`, `FdtdDriver`) |
 | `engine/page_tests` | The Tests page: a summary that runs all validation tests, with the two pages below as its other parts |
 | `engine/page_tests_2d` | Shows a 2D electrostatic validation scenario, with its fields and mesh |
 | `engine/page_tests_3d` | Shows a 3D EC-FDTD validation scenario, with its plots, fields and mesh |
+| `engine/page_antenna` | The Antenna page: a patch, an inverted-F or a phased array, simulated in 3D |
 | `engine/page_line` | The Transmission Line page: one design, solved in 2D and in 3D, with the results of both beside each other |
 | `engine/page_pcb` | The PCB Import page: the board in 2D and 3D, the impedance of its traces, and what a current does to it |
 | `engine/page_via` | The Via page: one design, solved in 2.5D and in 3D, with the results of both beside each other |
@@ -119,7 +120,7 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 cargo run --release -p workbench_app    # the workbench
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
-cargo test --release --features phased_array_3d/ui -p phased_array_3d    # one crate while iterating
+cargo test --release -p page_antenna                                               # one crate while iterating
 cargo test --release --workspace --all-features --exclude em_lab_py                # everything but slow tests
 cargo test --release --workspace --all-features --exclude em_lab_py -- --skip gpu_ # without a GPU
 ```
@@ -141,12 +142,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 
 ### Adding a new workbench page
 
-A page is the front end of a design, in the same crate: the architecture guide says what a design is.
-`phased_array_3d` is an example. A design with several solvers has a crate without a solver, such as `line_design` or
-`via_design`, and a page for all of them has one too, such as `page_line` or `page_via`.
+A page is the front end of one or more designs, in a crate of its own, such as `page_antenna` for `antenna_3d` and
+`phased_array_3d`. The architecture guide says what a design is. One with several solvers also has a crate for what they
+share, such as `line_design` or `via_design`.
 
-1. **Create `engine/<name>`**, with `default = []` and a `ui` feature that turns on the optional UI
-   crates (`egui`, `egui-wgpu`, `visualiser_ui`):
+1. **Create `engine/<name>` for the design**, without any UI:
 
    | File | Holds |
    | --- | --- |
@@ -154,15 +154,15 @@ A page is the front end of a design, in the same crate: the architecture guide s
    | `src/runner.rs` | The run. It finds ports and probes by label, and can run to the end or step without blocking. `from_meshed` takes a scene that the caller may have changed. |
    | `src/results.rs` | The results and how they are calculated, without the GPU. Textbook formulas go in `rf_math`, with citations. |
    | `src/search.rs` | Optional: `rf_math::SearchDesign`, what a search can vary and read. |
-   | `src/page.rs` | With `ui`: the editor, a `Driver` (`SimSource` + `WorkbenchPage`) and the `Page` (`VisualiserUi<Driver>`). |
    | `tests/` | Meshing on the CPU, and a run on the GPU. |
 
-   If the 3D run's probes implement `ec_fdtd_3d::PulsedRun`, hold a
-   `visualiser_ui::pulsed_driver::PulsedDriver` in the page: it steps the run, reads the probes back and
-   keeps the results up to date. A 2D design needs no runner: `prepare_meshed` on its config returns an
-   `electrostatic_2d::Solve2d`, to `run` or to `start` in the background.
-2. **Register the page** in the workspace's `Cargo.toml` (`members` and `default-members`), in
-   `engine/workbench_app` (`Cargo.toml`, with `features = ["ui"]`, and `PageId` in `src/app.rs`) and on
+   A 2D design needs no runner: `prepare_meshed` on its config returns an `electrostatic_2d::Solve2d`, to `run` or to
+   `start` in the background.
+2. **Create `engine/page_<name>` for the page.** If the 3D run's probes implement `ec_fdtd_3d::PulsedRun`, implement
+   `design_runs::Solver3d` and hold a `design_runs::Lazy3d` in the page. It steps the run, reads the probes back, works out
+   the far field, and knows whether the results are of the design as it is now.
+3. **Register the page** in the workspace's `Cargo.toml` (`members` and `default-members`), in
+   `engine/workbench_app` (`Cargo.toml`, and `PageId` in `src/app.rs`) and on
    the website's home page (a card in `web_app/src/views/HomeView.vue`).
 
 For what a page should do, follow `web_app/docs/guide/designing_a_page.md` (Designing a Page on the docs site), and for

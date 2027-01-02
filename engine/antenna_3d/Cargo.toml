@@ -9,6 +9,7 @@ description = "Headless design of antennas made of traces on a board, simulated 
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
 rf_math = { path = "../rf_math" }
+sim_report = { path = "../sim_report" }
 
 [dev-dependencies]
 pollster = { workspace = true, features = ["macro"] }

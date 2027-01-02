@@ -25,11 +25,11 @@ const WORKBENCH_CARDS: Card[] = [
     action: "Open PCB Import",
   },
   {
-    href: "app/#/phased-array-3d",
-    title: "3D Phased Array Simulator",
-    text: "Steer a 2D planar microstrip patch array in real time without rebaking the grid, with live leaky-NTFF 3D "
-      + "radiation lobes and theoretical Balanis pattern error tracking.",
-    action: "Open Phased Array",
+    href: "app/#/antenna",
+    title: "Antenna Designer",
+    text: "Design an inverted-F for Bluetooth, a patch or a phased array, and simulate it with 3D FDTD. See its "
+      + "S11, impedance and pattern, and steer the beam of an array live.",
+    action: "Open Antenna",
   },
   {
     href: "app/#/via",

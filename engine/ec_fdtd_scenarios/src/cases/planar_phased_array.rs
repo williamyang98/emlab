@@ -17,7 +17,7 @@ use ec_fdtd_3d::{
 use gpu_common::GpuStream;
 use ndarray::Array2;
 use phased_array_3d::{
-    DEFAULT_RAMP_CYCLES, DEFAULT_TOTAL_CYCLES, PhasedArrayConfig, PhasedArrayProbeSet,
+    DEFAULT_RAMP_CYCLES, DEFAULT_TOTAL_CYCLES, MAX_RMS_ERROR_DB, PhasedArrayConfig, PhasedArrayProbeSet,
     PhasedArrayResults, PhasedArraySimulation,
 };
 #[cfg(feature = "ui")]
@@ -283,6 +283,7 @@ pub struct PlanarPhasedArrayMeasured {
     pub d_max_dbi: f64,
     pub front_to_back_db: f64,
     pub elevation_corr: f64,
+    pub elevation_rms_error_db: f64,
     pub elevation_deg: Vec<f64>,
     pub elevation_dbi: Vec<f64>,
     pub elevation_ref_dbi: Vec<f64>,
@@ -437,6 +438,9 @@ impl ScenarioFamily for PlanarPhasedArray {
                 corr_min,
             )
             .digits(4),
+            Expect::below("Elevation Pattern RMS Error", |m: &M| m.elevation_rms_error_db, MAX_RMS_ERROR_DB)
+                .digits(2)
+                .unit("dB"),
         ]);
         checks
     }
@@ -460,6 +464,7 @@ impl ScenarioFamily for PlanarPhasedArray {
             d_max_dbi: res.d_max_dbi,
             front_to_back_db: res.front_to_back_db,
             elevation_corr: res.elevation_corr,
+            elevation_rms_error_db: res.elevation_rms_error_db,
             elevation_deg: res.elevation_deg.clone(),
             elevation_dbi: res.elevation_dbi.clone(),
             elevation_ref_dbi: res.elevation_ref_dbi.clone(),

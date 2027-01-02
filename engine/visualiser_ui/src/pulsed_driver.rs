@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ec_fdtd_3d::{PulsedRun, grid::FieldData, simulation::Simulation};
+use ec_fdtd_3d::{FarFieldResult, FarFieldTicket, PulsedRun, grid::FieldData, simulation::Simulation};
 use gpu_common::{GpuContext, profiler::ProfileSession};
 
 use crate::{
@@ -22,17 +22,26 @@ pub struct PulsedBake<R> {
     pub z_slice: usize,
 }
 
+/// The far field of a run, which is evaluated once, after its last sample is back.
+enum FarField {
+    NotEvaluated,
+    /// Each ticket, or what came of it.
+    OnItsWay(Vec<Result<FarFieldResult, FarFieldTicket>>),
+    /// Or there is none, or it failed.
+    Evaluated,
+}
+
 /// What [`PulsedDriver::poll_readback`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Readback {
     /// [`PulsedDriver::results`] changed.
     pub updated: bool,
-    /// Every sample that was taken has been read back.
+    /// Every sample that was taken has been read back, and after the last one also the far field.
     pub drained: bool,
 }
 
 /// Steps a [`PulsedRun`] without blocking the UI, reads its probes back and keeps its results up
-/// to date. Stops by itself after [`PulsedRun::total_steps`].
+/// to date. Stops by itself after [`PulsedRun::total_steps`], and then evaluates the far field of a run that records one.
 ///
 /// A page owns one and forwards its [`SimSource`] calls to it. A page that starts further runs
 /// itself, such as a search, implements `poll` with [`Self::poll_readback`] and
@@ -53,6 +62,7 @@ pub struct PulsedDriver<R: PulsedRun> {
     pub profile_runs: bool,
     profile_session: Option<ProfileSession>,
     readback: ProbeReadback,
+    far_field: FarField,
     /// Set when [`Self::replace`] changed the grid; reported once by [`Self::take_events`].
     grid_replaced: bool,
 }
@@ -81,6 +91,7 @@ impl<R: PulsedRun> PulsedDriver<R> {
             profile_runs: true,
             profile_session: None,
             readback: ProbeReadback::default(),
+            far_field: FarField::NotEvaluated,
             grid_replaced: false,
         }
     }
@@ -204,12 +215,52 @@ impl<R: PulsedRun> PulsedDriver<R> {
             self.flush_probes();
         }
         let (probes, step) = (self.run.probes(), self.sim.current_step());
-        let drained = self.readback.poll(&probes);
-        let updated = self.readback.take_update(step, &probes, drained);
+        let mut drained = self.readback.poll(&probes);
+        let mut updated = self.readback.take_update(step, &probes, drained);
+        if drained && self.is_finished() {
+            updated |= self.poll_far_field();
+            drained = matches!(self.far_field, FarField::Evaluated);
+        }
         if updated {
             self.results = self.run.results(step);
         }
         Readback { updated, drained }
+    }
+
+    /// Queues the evaluation of the far field at the end of a run, and collects what has arrived of it. Returns whether the
+    /// run has just got it.
+    fn poll_far_field(&mut self) -> bool {
+        let evaluated = match &mut self.far_field {
+            FarField::Evaluated => return false,
+            FarField::NotEvaluated => self.run.eval_far_field(&mut self.sim).map(|tickets| {
+                self.sim.flush();
+                self.far_field = FarField::OnItsWay(tickets.into_iter().map(Err).collect());
+            }),
+            FarField::OnItsWay(parts) => parts.iter_mut().try_for_each(|part| {
+                if let Err(ticket) = part
+                    && let Some(result) = ticket.try_take().map_err(|e| e.to_string())?
+                {
+                    *part = Ok(result);
+                }
+                Ok(())
+            }),
+        };
+        if let Err(why) = evaluated {
+            self.last_error = Some(why);
+            self.far_field = FarField::Evaluated;
+            return false;
+        }
+        let FarField::OnItsWay(parts) = &mut self.far_field else { return false };
+        if parts.iter().any(Result::is_err) {
+            return false;
+        }
+        let results: Vec<_> = std::mem::take(parts).into_iter().filter_map(Result::ok).collect();
+        self.far_field = FarField::Evaluated;
+        if results.is_empty() {
+            return false;
+        }
+        self.run.set_far_field(results);
+        true
     }
 
     /// What [`SimSource::poll`] returns, once a page has started any further run.
@@ -305,6 +356,7 @@ impl<R: PulsedRun> SimSource for PulsedDriver<R> {
     fn reset(&mut self) {
         self.run.reset(&mut self.sim);
         self.readback = ProbeReadback::default();
+        self.far_field = FarField::NotEvaluated;
         self.results = self.run.results(self.sim.current_step());
         self.last_error = None;
         self.is_running = false;

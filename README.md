@@ -33,7 +33,8 @@ Rust on WebGPU, and runs on the desktop, in the browser and from Python.
   target.
 - **Boards from KiCad or Gerber files**: see the impedance along any trace, and the voltage drop, the current in each via and the
   temperature from supply to load.
-- **Antennas**: simulate a phased array, and steer its beam live.
+- **Antennas**: design an inverted-F for Bluetooth or a patch, and see how well it matches and where it radiates to. Or steer
+  the beam of a phased array live.
 - **Tests**: run more than 150 scenarios in the app, each checked against a known answer.
 
 <table>
@@ -70,10 +71,17 @@ Rust on WebGPU, and runs on the desktop, in the browser and from Python.
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
+    <td>
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/phased_array_3d_dark.png">
-        <img width="50%" alt="An array of 4 x 4 patches, and the lobe of its steered beam in 3D" src="web_app/docs/public/screenshots/phased_array_3d_light.png">
+        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/antenna_dark.png">
+        <img alt="The antenna designer with an inverted-F, its sizes, and how well it matches" src="web_app/docs/public/screenshots/antenna_light.png">
+      </picture>
+      <p align="center">Antenna designer</p>
+    </td>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/phased_array_dark.png">
+        <img alt="An array of 4 x 4 patches, and the lobe of its steered beam in 3D" src="web_app/docs/public/screenshots/phased_array_light.png">
       </picture>
       <p align="center">Phased array with a steered beam</p>
     </td>

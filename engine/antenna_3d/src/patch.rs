@@ -13,6 +13,8 @@ use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, evenly_spaced};
 /// The board lies from `z = 0`, its ground plane, up to the patch. The feed comes along `x`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchConfig {
+    /// What the antenna is meant for, to compare the results with. A run doesn't depend on it.
+    pub target_hz: f64,
     /// Cell width in the substrate; the air around is graded coarser.
     pub resolution_m: f64,
     pub epsilon_r: f64,
@@ -59,6 +61,7 @@ impl PatchConfig {
     /// with a 50 Ω feed, meshed at 0.3 mm in the substrate.
     pub fn rogers_10ghz() -> Self {
         Self {
+            target_hz: 10.7e9,
             resolution_m: 0.3e-3,
             epsilon_r: 2.2,
             substrate_height_m: 0.9e-3,
@@ -100,7 +103,8 @@ impl PatchConfig {
         self.launch_x_m() + 0.5 * self.feed_length_m
     }
 
-    pub(crate) fn port_center_m(&self) -> [f64; 3] {
+    /// The middle of the port, halfway up the board.
+    pub fn port_center_m(&self) -> [f64; 3] {
         [self.port_x_m(), 0.5 * self.ground_size_m().1, 0.5 * self.substrate_height_m]
     }
 
@@ -136,24 +140,32 @@ impl PatchConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         all_positive(&[
-            ("resolution_m", self.resolution_m),
-            ("substrate_height_m", self.substrate_height_m),
-            ("patch_length_m", self.patch_length_m),
-            ("patch_width_m", self.patch_width_m),
-            ("feed_width_m", self.feed_width_m),
-            ("feed_length_m", self.feed_length_m),
-            ("f_max_hz", self.f_max_hz),
-            ("z_ref_ohms", self.z_ref_ohms),
-            ("run_duration_s", self.run_duration_s),
+            ("The target frequency", self.target_hz),
+            ("The cell size", self.resolution_m),
+            ("The thickness of the board", self.substrate_height_m),
+            ("The length of the patch", self.patch_length_m),
+            ("The width of the patch", self.patch_width_m),
+            ("The width of the feed", self.feed_width_m),
+            ("The length of the feed", self.feed_length_m),
+            ("The highest frequency", self.f_max_hz),
+            ("The port impedance", self.z_ref_ohms),
+            ("The run time", self.run_duration_s),
         ])?;
         if !(0.0..self.patch_length_m).contains(&self.inset_length_m) {
-            return Err("inset_length_m must be in 0..patch_length_m".to_owned());
+            return Err("The feed has to end inside the patch: make its inset shorter than the patch".to_owned());
         }
         if self.feed_width_m > self.patch_width_m {
-            return Err("feed_width_m must not exceed patch_width_m".to_owned());
+            return Err("The feed is wider than the patch".to_owned());
         }
         if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
-            return Err("epsilon_r must be >= 1.0".to_owned());
+            return Err("The permittivity must be 1 or more".to_owned());
+        }
+        if self.band_hz().1 > self.f_max_hz {
+            return Err(format!(
+                "The patch resonates near {:.2} GHz, so the highest frequency must be {:.1} GHz or more",
+                1e-9 * self.estimated_resonance_hz(),
+                1e-9 * self.band_hz().1,
+            ));
         }
         Ok(())
     }

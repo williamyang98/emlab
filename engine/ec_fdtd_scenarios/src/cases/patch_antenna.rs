@@ -237,11 +237,11 @@ impl ScenarioFamily for PatchAntenna {
     }
 
     fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
-        antenna_run::polar_plots(cx.run, ["E-Plane (XZ, φ=0°/180°)", "H-Plane (YZ, φ=90°/270°)"])
+        cx.run.far_field().map(|far| far.polar_plot(cx.run.config.plane_names())).into_iter().collect()
     }
 
     fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
-        antenna_run::radiation_pattern_3d(cx.run, "Patch Antenna")
+        Some(cx.run.far_field()?.pattern_3d("Patch Antenna", cx.run.far_field_box().center_cells()))
     }
 
     fn summary(cx: Cx<'_, Self>, m: &PatchAntennaMeasured) -> String {

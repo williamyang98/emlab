@@ -37,23 +37,53 @@ pub struct Status {
 impl Status {
     /// The one thing to know about the numbers in the table.
     pub fn chip(&self) -> (Tone, String) {
-        let percent = |going: Going| (100.0 * going.fraction).floor();
         let quick = self.quick_name;
         let (tone, text) = match (self.going, self.quick, self.fdtd) {
             _ if !self.is_valid => (Tone::Fail, "Not possible"),
             _ if self.has_quick_failed => return (Tone::Fail, format!("{quick} failed")),
             (Some(going), ..) if going.is_optimiser && going.is_paused => (Tone::Warn, "3D optimiser paused"),
             (Some(going), ..) if going.is_optimiser => (Tone::Active, "Optimising in 3D"),
-            (Some(going), ..) if going.is_paused => {
-                return (Tone::Warn, format!("3D paused: {:.0} %", percent(going)));
-            }
-            (Some(going), ..) => return (Tone::Active, format!("3D: {:.0} %", percent(going))),
+            (Some(going), ..) => return going_chip(going),
             (None, Fit::Missing | Fit::Outdated, _) => return (Tone::Active, format!("Solving {quick}")),
             (None, Fit::Current, Fit::Missing) => return (Tone::Neutral, format!("{quick} only")),
             (None, Fit::Current, Fit::Outdated) => (Tone::Warn, "3D outdated"),
             (None, Fit::Current, Fit::Current) => (Tone::Pass, "Both up to date"),
         };
         (tone, text.to_owned())
+    }
+}
+
+/// [`Status`] for a page that only has 3D.
+#[derive(Clone, Copy, Debug)]
+pub struct Status3d {
+    pub is_valid: bool,
+    pub has_failed: bool,
+    pub fdtd: Fit,
+    pub going: Option<Going>,
+}
+
+impl Status3d {
+    /// The one thing to know about the numbers in the table.
+    pub fn chip(&self) -> (Tone, String) {
+        let (tone, text) = match (self.going, self.fdtd) {
+            _ if !self.is_valid => (Tone::Fail, "Not possible"),
+            (Some(going), _) => return going_chip(going),
+            _ if self.has_failed => (Tone::Fail, "3D failed"),
+            (None, Fit::Missing) => (Tone::Neutral, "Not simulated"),
+            (None, Fit::Outdated) => (Tone::Warn, "Outdated"),
+            (None, Fit::Current) => (Tone::Pass, "Up to date"),
+        };
+        (tone, text.to_owned())
+    }
+}
+
+/// How far a run of the design is.
+fn going_chip(going: Going) -> (Tone, String) {
+    let percent = (100.0 * going.fraction).floor();
+    if going.is_paused {
+        (Tone::Warn, format!("3D paused: {percent:.0} %"))
+    } else {
+        (Tone::Active, format!("3D: {percent:.0} %"))
     }
 }
 
@@ -94,6 +124,18 @@ mod tests {
         // Numbers that can't come are the first thing to say
         assert_eq!(text(Status { is_valid: false, quick: Fit::Outdated, going: going(false), ..good }), "Not possible");
         assert_eq!(text(Status { has_quick_failed: true, quick: Fit::Outdated, ..good }), "2.5D failed");
+    }
+
+    #[test]
+    fn with_3d_alone_the_chip_says_how_its_results_fit() {
+        let good = Status3d { is_valid: true, has_failed: false, fdtd: Fit::Current, going: None };
+        let text = |status: Status3d| status.chip().1;
+        assert_eq!(good.chip(), (Tone::Pass, "Up to date".to_owned()));
+        assert_eq!(text(Status3d { fdtd: Fit::Missing, ..good }), "Not simulated");
+        let going = Some(Going { fraction: 0.5, is_paused: false, is_optimiser: false });
+        assert_eq!(text(Status3d { fdtd: Fit::Outdated, going, ..good }), "3D: 50 %");
+        assert_eq!(text(Status3d { has_failed: true, fdtd: Fit::Outdated, ..good }), "3D failed");
+        assert_eq!(text(Status3d { is_valid: false, going, ..good }), "Not possible");
     }
 
     #[test]

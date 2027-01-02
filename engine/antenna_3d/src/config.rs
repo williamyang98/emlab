@@ -57,6 +57,29 @@ impl AntennaConfig {
         Ok((scene, discrete, report))
     }
 
+    /// The frequency that the antenna is meant for.
+    pub fn target_hz(&self) -> f64 {
+        match self {
+            Self::Patch(config) => config.target_hz,
+            Self::InvertedF(config) => config.target_hz,
+        }
+    }
+
+    /// Whether a run of `other` gives the same results. The target of a patch is only what they are compared with.
+    pub fn gives_the_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Patch(a), Self::Patch(b)) => *a == PatchConfig { target_hz: a.target_hz, ..b.clone() },
+            _ => self == other,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Patch(config) => config.validate(),
+            Self::InvertedF(config) => config.validate(),
+        }
+    }
+
     /// Where it should resonate: by a formula for a patch, and the frequency it is meant for otherwise.
     pub fn expected_resonance_hz(&self) -> f64 {
         match self {
@@ -109,7 +132,7 @@ impl AntennaConfig {
 /// An error that names the first of `values` that isn't a positive number.
 pub(crate) fn all_positive(values: &[(&str, f64)]) -> Result<(), String> {
     match values.iter().find(|(_, v)| !v.is_finite() || *v <= 0.0) {
-        Some((name, v)) => Err(format!("{name} must be finite and positive (got {v})")),
+        Some((name, v)) => Err(format!("{name} must be more than 0 (it is {v})")),
         None => Ok(()),
     }
 }

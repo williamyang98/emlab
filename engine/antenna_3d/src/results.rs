@@ -17,6 +17,8 @@ const S11_FLOOR_DB: f64 = -45.0;
 const MATCHED_DB: f64 = -10.0;
 /// Largest distance between the frequencies, as a part of the resonance. Even a narrow band is some 2 % wide.
 const S11_BIN: f64 = 1.0 / 420.0;
+/// The part of a run that [`AntennaResults::s11_drift`] leaves out.
+const DRIFT_PART: f64 = 0.15;
 /// Fewer samples than this say nothing yet.
 const MIN_SAMPLES: usize = 32;
 
@@ -51,11 +53,17 @@ pub struct AntennaResults {
     pub s11: Vec<Complex64>,
     /// At the port too. The rest of a patch's feed turns it, unless the antenna is matched.
     pub z_in_ohms: Vec<Complex64>,
+    /// How much S11 still changed in the last 15 % of the run: the largest difference at any frequency, where 1 is all of
+    /// the wave. `None` until the run is complete.
+    pub s11_drift: Option<f64>,
     /// At the recorded frequency nearest to the resonance. `None` until it has been evaluated at the end of a run.
     pub far_field: Option<AntennaFarField>,
 }
 
 impl AntennaResults {
+    /// The largest [`Self::s11_drift`] of a run that was long enough.
+    pub const MAX_DRIFT: f64 = 0.02;
+
     /// The results from the samples of the port.
     pub(crate) fn new(
         config: &AntennaConfig,
@@ -65,7 +73,32 @@ impl AntennaResults {
         far_field: Option<AntennaFarField>,
     ) -> Self {
         let (freqs_hz, s11, z_in_ohms) = match_at_port(config, mesh.dt_s, &port_voltage_v, &port_current_a);
-        Self { mesh, complete, port_voltage_v, port_current_a, freqs_hz, s11, z_in_ohms, far_field }
+        let s11_drift = complete.then(|| {
+            let kept = ((1.0 - DRIFT_PART) * port_voltage_v.len() as f64) as usize;
+            // As long as the whole, so that the frequencies are the same
+            let without_end = |samples: &[f64]| {
+                samples.iter().enumerate().map(|(i, v)| if i < kept { *v } else { 0.0 }).collect::<Vec<_>>()
+            };
+            let (voltage, current) = (without_end(&port_voltage_v), without_end(&port_current_a));
+            let (_, before, _) = match_at_port(config, mesh.dt_s, &voltage, &current);
+            s11.iter().zip(&before).map(|(a, b)| (a - b).norm()).fold(0.0, f64::max)
+        });
+        Self { mesh, complete, port_voltage_v, port_current_a, freqs_hz, s11, z_in_ohms, s11_drift, far_field }
+    }
+
+    /// Whether the antenna had died down at the end of the run. If not, it resonates more sharply than the results say, and
+    /// [`AntennaConfig::run_duration_s`] should be longer. `None` until the run is complete.
+    pub fn was_long_enough(&self) -> Option<bool> {
+        self.s11_drift.map(|drift| drift <= Self::MAX_DRIFT)
+    }
+
+    /// S11 in dB and the impedance at `freq_hz`. `None` if that isn't in [`AntennaConfig::band_hz`].
+    pub fn match_at(&self, freq_hz: f64) -> Option<(f64, Complex64)> {
+        let s11_db = self.worst_s11_db(freq_hz, freq_hz)?;
+        let part = |of: fn(&Complex64) -> f64| {
+            interpolated(&self.freqs_hz, &self.z_in_ohms.iter().map(of).collect::<Vec<_>>(), freq_hz)
+        };
+        Some((s11_db, Complex64::new(part(|z| z.re), part(|z| z.im))))
     }
 
     /// |S11| at [`Self::freqs_hz`], not below -45 dB.

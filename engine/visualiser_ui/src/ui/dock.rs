@@ -1,7 +1,7 @@
 //! Workbench views and docks.
 //!
 //! The menu bar switches between full-window views: the page's own view (such as the tests page's
-//! Scenarios, Phased Array, or Remote View), the [`ViewId::WORKBENCH`] with its 3D scene, and the
+//! Scenarios, or Remote View), the [`ViewId::WORKBENCH`] with its 3D scene, and the
 //! profiler. Each view has three resizable panels, each holding a strip of tabs; a page's view
 //! also fills its centre with a strip of [`Dock::Center`] tabs, where the workbench draws its 3D
 //! scene.

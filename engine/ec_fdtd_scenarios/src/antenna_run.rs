@@ -1,11 +1,11 @@
-//! What the scenarios of the antennas in [`antenna_3d`] share: their run, and the plots of S11 and the far field.
+//! What the scenarios of the antennas in [`antenna_3d`] share: their run, and the plots of what the port measures.
 
-use antenna_3d::{AntennaRun, SPHERE_N_PHI, SPHERE_N_THETA};
+use antenna_3d::AntennaRun;
 use ec_fdtd_3d::{FarFieldResult, FarFieldTicket, NtffProbeHandle, ProbeHandle, PulsedRun, Simulation, SourceHandle};
 
 use crate::{
     family::LiveRun,
-    report::{PlotData, PlotSeries, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
+    report::{PlotData, PlotSeries},
 };
 
 impl LiveRun for AntennaRun {
@@ -76,40 +76,4 @@ pub(crate) fn ring_down_plot(v_port: &[f64], dt: f64) -> PlotData {
         y_label: "Voltage (V)".to_owned(),
         series: vec![PlotSeries::solid("V1(t)", points)],
     }
-}
-
-/// The XZ and the YZ plane, called `names`.
-pub(crate) fn polar_plots(run: &AntennaRun, names: [&str; 2]) -> Vec<PolarPlotData> {
-    let Some(far_field) = run.far_field() else {
-        return Vec::new();
-    };
-    let to_polar = |cut: &FarFieldResult| -> Vec<[f64; 2]> {
-        let step = 360.0 / ((cut.directivity_dbi.len() - 1) as f64);
-        cut.directivity_dbi.iter().enumerate().map(|(i, &d)| [(i as f64) * step, d]).collect()
-    };
-    vec![PolarPlotData {
-        title: format!("Polar Radiation Pattern @ {:.2} GHz", far_field.freq_hz() * 1e-9),
-        unit_label: "dBi".to_owned(),
-        floor_db: -30.0,
-        ceil_db: None,
-        series: vec![
-            PolarPlotSeries::solid(names[0], to_polar(&far_field.xz_plane)),
-            PolarPlotSeries::dashed(names[1], to_polar(&far_field.yz_plane)),
-        ],
-    }]
-}
-
-pub(crate) fn radiation_pattern_3d(run: &AntennaRun, antenna: &str) -> Option<RadiationPattern3D> {
-    let sphere = run.far_field()?.sphere;
-    Some(RadiationPattern3D {
-        title: format!("{antenna} 3D Lobe @ {:.2} GHz", sphere.freqs_hz[0] * 1e-9),
-        freq_hz: sphere.freqs_hz[0],
-        n_theta: SPHERE_N_THETA,
-        n_phi: SPHERE_N_PHI,
-        theta_rad: sphere.theta_rad.iter().copied().step_by(SPHERE_N_PHI).collect(),
-        phi_rad: sphere.phi_rad[..SPHERE_N_PHI].to_vec(),
-        directivity_dbi: sphere.directivity_dbi,
-        radiated_power_w: sphere.radiated_power[0],
-        origin: Some(run.far_field_box().center_cells()),
-    })
 }

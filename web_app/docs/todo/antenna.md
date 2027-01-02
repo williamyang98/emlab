@@ -1,33 +1,8 @@
 # Antennas
 
-The Phased Array 3D page (`engine/phased_array_3d`) steers the beam of a patch array. It should become an **Antenna** page for
-antennas made of traces on a board: a patch, an inverted-F for Bluetooth, a slot, and the array. The first questions are then
-whether the antenna resonates at the right frequency and whether it matches 50 Ω. The pattern comes after that.
-
-`engine/antenna_3d` has the patch and the inverted-F without a page: an `AntennaConfig` in, S11 and the far field out. The steps below build on it, in
-this order.
-
-## Step C: the page
-
-- **Replace the Phased Array 3D page with an Antenna page**, which works like the Via and Transmission Line pages, as
-  [Designing a Page](../guide/designing_a_page) says.
-  - **Tabs:** Calculator with the type, the target frequency, the sizes, a drawing and the main results. Measurements with S11, the impedance at
-    the feed, a Smith chart and the pattern. Then the 3D Workbench and the Profiler.
-  - **3D runs when the user presses Run.** The page of today starts by itself.
-  - **The array is one of the types**, and keeps its live steering, which only shows for that type. Its checks against theory belong on the
-    Tests page.
-  - **The inverted-F** has two shapes, `InvertedFShape`: one with a straight arm of any size, and the one of Texas Instruments, which is fixed. Offer both.
-    The size of the board belongs beside the sizes of the antenna, as its ground is part of it.
-  - **Say so if the run was too short.** It covers a fixed time from the config, which is long enough for the defaults. An antenna that is lower or
-    narrower rings longer, and then its band looks too wide. `RunToStop` in `ec_fdtd_scenarios/src/run_to_stop.rs` stops when the energy has decayed, but
-    designs can't use it where it is now.
-  - **The far field is missing in the driver.** `PulsedDriver` in `visualiser_ui/src/pulsed_driver.rs` has to call
-    `PulsedRun::eval_far_field` at the end of a run, without waiting for it, and give the pattern to the 3D scene.
-  - **Where:** a new crate beside the other pages, `page_antenna`, as it needs `antenna_3d` and `phased_array_3d`, and two designs never depend on
-    each other. What the other pages share is in `design_runs`.
-  - **The address** of the page is `#/phased-array-3d` now, and the website links to it in `web_app/src/views/HomeView.vue`.
-
-  Done when a patch, an inverted-F and an array can be edited and simulated on one page, and the old one is gone.
+The Antenna page (`engine/page_antenna`) has a patch, an inverted-F for Bluetooth and a phased array. The first two are designs
+of `engine/antenna_3d`: an `AntennaConfig` in, S11 and the far field out. Still missing are a slot, and help with getting an antenna
+to where it should be. The steps below are in the order in which to do them.
 
 ## Step D: a slot on a board
 

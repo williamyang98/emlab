@@ -147,11 +147,11 @@ fn gpu_the_tools_change_nothing_but_the_tab() {
     let mut app = App::new(PageId::TransmissionLine);
     let before = app.call("look", json!({})).unwrap();
     assert_eq!(app.call("point_at", json!({"control": " "})).unwrap_err(), "`point_at` needs `control`");
-    for control in ["Remove L1", "Find W", "W on L1", "Run 3D", "Coplanar guard", "Phased Array 3D"] {
+    for control in ["Remove L1", "Find W", "W on L1", "Run 3D", "Coplanar guard", "Antenna"] {
         app.call("point_at", json!({"control": control})).unwrap();
         assert_eq!(app.call("look", json!({})).unwrap(), before, "after pointing at {control}");
     }
-    for name in ["Tests", "Phased Array 3D", "Via", "PCB Import", "Tests", "Transmission Line"] {
+    for name in ["Tests", "Antenna", "Via", "PCB Import", "Tests", "Transmission Line"] {
         app.call("open_tab", json!({"name": name})).unwrap();
         let page = app.call("look", json!({})).unwrap();
         assert!(page.contains(&format!("tab \"{name}\" (open)")), "{name} is open: {page}");
@@ -609,7 +609,13 @@ fn gpu_only_the_user_starts_the_optimiser() {
 
 #[test]
 fn gpu_a_steered_antenna_is_told_once_it_has_settled() {
-    let mut app = App::new(PageId::PhasedArray3d);
+    let mut app = App::new(PageId::Antenna);
+    app.window.get_by_label("Phased array").click();
+    app.window.run_steps(5);
+    app.window.get_by_label_contains("Run 3D").click();
+    app.window.run_steps(5);
+    let settled = app.call("wait_for", json!({"solver": "3D", "seconds": 50})).unwrap();
+    assert!(settled.contains("3D: done"), "{settled}");
     let before = settings(&mut app);
     let text = json!({"changes": [{"control": "Taper:", "value": "Binomial"}]});
     let refused = app.call("propose", text).unwrap_err();
@@ -617,7 +623,7 @@ fn gpu_a_steered_antenna_is_told_once_it_has_settled() {
     let steer = json!({"changes": [{"control": "Elevation θ₀ (°)", "value": 30}]});
     let steered = app.call_while("propose", steer, |window| window.get_by_label("Apply").click()).unwrap();
     println!("{steered}\n");
-    assert!(steered.contains("Solvers\n  3D: done") && steered.contains("(exp: +30.0°)"), "{steered}");
+    assert!(steered.contains("Solvers\n  3D: done") && steered.contains("Elevation of the beam | 30.0° | 2"), "{steered}");
     app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo").click()).unwrap();
     check_settings(&mut app, &before);
 }

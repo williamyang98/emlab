@@ -1,0 +1,24 @@
+[package]
+name = "page_antenna"
+version = "0.1.0"
+edition = "2024"
+description = "The Antenna page of the workbench: a patch, an inverted-F or a phased array, simulated in 3D"
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_plot = { workspace = true }
+egui-wgpu = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+antenna_3d = { path = "../antenna_3d" }
+design_runs = { path = "../design_runs" }
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
+phased_array_3d = { path = "../phased_array_3d" }
+rf_math = { path = "../rf_math" }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = { workspace = true }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

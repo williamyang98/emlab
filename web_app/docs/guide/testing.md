@@ -32,8 +32,8 @@ Build Rust tests with `--release`: FDTD and 2D solver runs are much faster in re
 Target the crate and test file you changed rather than rebuilding the whole workspace:
 
 ```bash
-# One crate, with its UI page enabled
-cargo test --release --features phased_array_3d/ui -p phased_array_3d
+# One crate
+cargo test --release -p page_antenna
 
 # One integration test file: <crate>/tests/<name>.rs
 cargo test --release -p ec_fdtd_3d --test mesher

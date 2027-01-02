@@ -10,6 +10,7 @@ use visualiser_ui::{
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     pulsed_driver::{PulsedBake, PulsedDriver},
+    report::RadiationPattern3D,
     ui::{self, Actions, Dock, TabId, TabSpec},
 };
 
@@ -38,8 +39,19 @@ pub trait Solver3d: 'static {
 
     fn is_complete(results: &Self::Results) -> bool;
 
+    /// Whether the results of one say something about the other, as they are designs of the same kind. Old results are
+    /// only shown beside such a design.
+    fn is_alike(_a: &Self::Design, _b: &Self::Design) -> bool {
+        true
+    }
+
     /// What was changed from `from` to `to`, such as "W 0.30 → 0.34 mm".
     fn changes(from: &Self::Design, to: &Self::Design, unit: LengthUnit) -> Vec<String>;
+
+    /// Where the structure radiates to, for the 3D scene. `None` if that isn't known, or not yet.
+    fn radiation_pattern(_run: &Self::Run, _results: &Self::Results) -> Option<RadiationPattern3D> {
+        None
+    }
 
     /// The checks of the results. `run` is the live one, whose fields are shown.
     fn checks_ui(ui: &mut egui::Ui, run: &Self::Run, design: &Self::Design, results: &Self::Results);
@@ -203,8 +215,9 @@ impl<S: Solver3d> FdtdDriver<S> {
             };
             return Some(Going { fraction, is_paused: job.is_paused, is_optimiser: true });
         }
-        // The last samples can still be on their way after the last step
-        let is_going = self.live.is_running() || (step > 0 && !S::is_complete(self.live.results()));
+        // The last samples can still be on their way after the last step, unless something went wrong with them
+        let has_failed = self.live.is_finished() && self.error().is_some();
+        let is_going = self.live.is_running() || (step > 0 && !has_failed && !S::is_complete(self.live.results()));
         is_going.then(|| Going {
             fraction: (step as f32 / self.live.run().total_steps().max(1) as f32).min(1.0),
             is_paused: !self.live.is_running() && !self.live.is_finished(),
@@ -220,6 +233,12 @@ impl<S: Solver3d> FdtdDriver<S> {
     /// The last run that finished, and its design.
     pub fn latest(&self) -> Option<(&S::Design, &S::Results)> {
         self.finished.last().map(|(config, results)| (config, results))
+    }
+
+    /// The last run that finished of a design [like](Solver3d::is_alike) `design`.
+    pub fn latest_like(&self, design: &S::Design) -> Option<(&S::Design, &S::Results)> {
+        let mut newest_first = self.finished.iter().rev();
+        newest_first.find(|(config, _)| S::is_alike(config, design)).map(|(config, results)| (config, results))
     }
 
     /// Shows the geometry and mesh of the design, unless there are fields to look at.
@@ -299,6 +318,10 @@ impl<S: Solver3d> SimSource for FdtdDriver<S> {
 
     fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
         self.live.scene_geometry()
+    }
+
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        S::radiation_pattern(self.live.run(), self.live.results())
     }
 
     /// Starts the design if it was changed, and otherwise carries on. The optimiser is paused and resumed instead.

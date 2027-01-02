@@ -112,7 +112,7 @@ pub trait SimSource {
 /// A [`SimSource`] plus whatever UI it adds to the workbench beyond the shell's own tabs.
 ///
 /// Every method has a default, so a plain source is a page with `impl WorkbenchPage for X {}`.
-/// Pages with their own controls (the validation suite, the phased array) add tabs and menus, and
+/// Pages with their own controls (the validation suite, an antenna array) add tabs and menus, and
 /// change shell state by pushing [`crate::ui::Action`]s.
 pub trait WorkbenchPage: SimSource {
     /// Full-window views the page adds to the menu bar, before the workbench; the first one is

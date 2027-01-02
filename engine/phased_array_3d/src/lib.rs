@@ -1,5 +1,5 @@
-//! 2D planar microstrip patch phased array descriptor, FDTD simulation pipeline, and (with the
-//! `ui` feature) the interactive [`PhasedArray3dPage`] workbench page.
+//! Arrays of patches on a board whose beam is steered by the phase of each: the config, its simulation in 3D, and the
+//! results. Its page is in `page_antenna`.
 //!
 //! Pipeline:
 //! ```text
@@ -10,9 +10,6 @@ pub mod config;
 pub mod results;
 pub mod runner;
 
-#[cfg(feature = "ui")]
-pub mod page;
-
 pub use config::{DEFAULT_RAMP_CYCLES, DEFAULT_TOTAL_CYCLES, PhasedArrayConfig};
 pub use results::{
     MAX_RMS_ERROR_DB, PATTERN_FLOOR_DB, PhasedArrayResults, analytical_cut_dbi, analytical_cuts,
@@ -22,10 +19,4 @@ pub use rf_math::ArrayTaper;
 pub use runner::{
     CUT_SAMPLES, FeedDrive, PhasedArrayProbeSet, PhasedArraySimulation, SPHERE_N_PHI,
     SPHERE_N_THETA, simulate_phased_array,
-};
-
-#[cfg(feature = "ui")]
-pub use page::{
-    CONTROLS_TAB, LIVE_STEERING_TAB, METRICS_TAB, PATTERN_TAB, PHASED_ARRAY_VIEW,
-    PhasedArray3dDriver, PhasedArray3dPage,
 };

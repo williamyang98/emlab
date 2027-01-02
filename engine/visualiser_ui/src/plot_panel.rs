@@ -122,7 +122,11 @@ pub fn render_polar_plot(
         ui.separator();
         crate::ui::checkbox(ui, &mut state.fill_lobes, "Fill");
     });
+    polar_chart(ui, plot, context, state);
+}
 
+/// [`render_polar_plot`] without its title and settings, for a small one. It fills what is left of `ui`.
+pub fn polar_chart(ui: &mut egui::Ui, plot: &PolarPlotData, context: &[InfoRow], state: &PolarPlotState) {
     let avail = ui.available_size();
     let desired = egui::vec2(avail.x.max(220.0), avail.y.max(150.0));
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());

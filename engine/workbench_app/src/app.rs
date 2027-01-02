@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use page_antenna::AntennaPage;
 use page_line::LinePage;
 use page_tests::TestsPage;
 use page_via::ViaPage;
 use page_pcb::PcbImportPage;
-use phased_array_3d::PhasedArray3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
     ui::{MaterialIcon, StyleGallery, Toast, icons},
@@ -20,7 +20,7 @@ use crate::header::{AppHeader, SiteLinks};
 pub enum PageId {
     Tests,
     PcbImport,
-    PhasedArray3d,
+    Antenna,
     Via,
     TransmissionLine,
 }
@@ -29,7 +29,7 @@ impl PageId {
     pub const ALL: &'static [PageId] = &[
         PageId::Tests,
         PageId::PcbImport,
-        PageId::PhasedArray3d,
+        PageId::Antenna,
         PageId::Via,
         PageId::TransmissionLine,
     ];
@@ -54,7 +54,7 @@ impl PageId {
         match self {
             Self::Tests => "tests",
             Self::PcbImport => "pcb-import",
-            Self::PhasedArray3d => "phased-array-3d",
+            Self::Antenna => "antenna",
             Self::Via => "via",
             Self::TransmissionLine => "transmission-line",
         }
@@ -64,7 +64,7 @@ impl PageId {
         match self {
             Self::Tests => "Tests",
             Self::PcbImport => "PCB Import",
-            Self::PhasedArray3d => "Phased Array 3D",
+            Self::Antenna => "Antenna",
             Self::Via => "Via",
             Self::TransmissionLine => "Transmission Line",
         }
@@ -75,7 +75,7 @@ impl PageId {
         match self {
             Self::Tests => "Checks the solvers against known answers. Not the place to start with a design of your own",
             Self::PcbImport => "Opens a board from KiCad or Gerber files, and calculates the impedance of its traces and how a current heats it",
-            Self::PhasedArray3d => "Simulates an array of antennas and where it radiates to",
+            Self::Antenna => "Simulates an antenna made of traces, such as one for Bluetooth, or an array: how well it matches, and where it radiates to",
             Self::Via => "Calculates and tunes the impedance of a via, or a pair of vias, through a stackup",
             Self::TransmissionLine => "Calculates and tunes the impedance of a trace, or a pair of traces, on a stackup",
         }
@@ -85,7 +85,7 @@ impl PageId {
         match self {
             Self::Tests => icons::ICON_SCIENCE,
             Self::PcbImport => icons::ICON_LAYERS,
-            Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
+            Self::Antenna => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::Via => icons::ICON_ADJUST,
             Self::TransmissionLine => icons::ICON_LINEAR_SCALE,
         }
@@ -163,7 +163,7 @@ impl HostedPage for PcbImportPage {
     }
 }
 
-impl HostedPage for PhasedArray3dPage {
+impl HostedPage for AntennaPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
     }
@@ -200,7 +200,7 @@ pub struct WorkbenchApp {
     site: Option<SiteLinks>,
     tests_page: Option<Result<TestsPage, String>>,
     pcb_import_page: Option<Result<PcbImportPage, String>>,
-    phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
+    antenna_page: Option<Result<AntennaPage, String>>,
     via_page: Option<Result<ViaPage, String>>,
     transmission_line_page: Option<Result<LinePage, String>>,
     /// The profiler every page offers as a tab beside its workspace. Profiling starts the first time it is shown.
@@ -219,7 +219,7 @@ impl WorkbenchApp {
             site,
             tests_page: None,
             pcb_import_page: None,
-            phased_array_3d_page: None,
+            antenna_page: None,
             via_page: None,
             transmission_line_page: None,
             profiler: SharedProfiler::default(),
@@ -337,13 +337,13 @@ impl eframe::App for WorkbenchApp {
                 "Failed to initialize PCB Import",
                 |rs| Ok(PcbImportPage::new(rs)),
             ),
-            PageId::PhasedArray3d => Self::render_page_slot(
-                &mut self.phased_array_3d_page,
+            PageId::Antenna => Self::render_page_slot(
+                &mut self.antenna_page,
                 &self.profiler,
                 render_state,
                 ui,
-                "Failed to initialize 3D Phased Array",
-                PhasedArray3dPage::new,
+                "Failed to initialize the Antenna page",
+                |rs| Ok(AntennaPage::new(rs)),
             ),
             PageId::Via => Self::render_page_slot(
                 &mut self.via_page,

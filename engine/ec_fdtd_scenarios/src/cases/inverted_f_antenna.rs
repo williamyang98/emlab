@@ -184,11 +184,11 @@ impl ScenarioFamily for InvertedFAntenna {
     }
 
     fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
-        antenna_run::polar_plots(cx.run, ["Along the arm (XZ, φ=0°/180°)", "Along the board (YZ, φ=90°/270°)"])
+        cx.run.far_field().map(|far| far.polar_plot(cx.run.config.plane_names())).into_iter().collect()
     }
 
     fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
-        antenna_run::radiation_pattern_3d(cx.run, "Inverted-F Antenna")
+        Some(cx.run.far_field()?.pattern_3d("Inverted-F Antenna", cx.run.far_field_box().center_cells()))
     }
 
     fn summary(cx: Cx<'_, Self>, m: &InvertedFMeasured) -> String {

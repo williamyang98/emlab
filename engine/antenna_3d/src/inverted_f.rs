@@ -133,22 +133,22 @@ impl InvertedFShape {
     fn validate(&self) -> Result<(), String> {
         let Self::Straight(arm) = self else { return Ok(()) };
         all_positive(&[
-            ("arm_length_m", arm.arm_length_m),
-            ("arm_width_m", arm.arm_width_m),
-            ("height_m", arm.height_m),
-            ("ground_leg_width_m", arm.ground_leg_width_m),
-            ("leg_gap_m", arm.leg_gap_m),
-            ("feed_width_m", arm.feed_width_m),
-            ("feed_clearance_m", arm.feed_clearance_m),
+            ("The length of the arm", arm.arm_length_m),
+            ("The width of the arm", arm.arm_width_m),
+            ("The height of the antenna", arm.height_m),
+            ("The width of the ground leg", arm.ground_leg_width_m),
+            ("The gap between the legs", arm.leg_gap_m),
+            ("The width of the feed", arm.feed_width_m),
+            ("The clearance of the feed", arm.feed_clearance_m),
         ])?;
         if arm.arm_width_m >= arm.height_m {
-            return Err("arm_width_m must be less than height_m".to_owned());
+            return Err("The arm is wider than the antenna is high".to_owned());
         }
         if arm.feed_clearance_m > arm.leg_gap_m {
-            return Err("feed_clearance_m must not exceed leg_gap_m, or the leg has no ground to connect to".to_owned());
+            return Err("The clearance of the feed is larger than the gap between the legs, so the ground leg has no ground to connect to".to_owned());
         }
         if arm.feed_m().1 > arm.arm_length_m {
-            return Err("arm_length_m must reach past the feed".to_owned());
+            return Err("The arm ends before the feed".to_owned());
         }
         Ok(())
     }
@@ -263,6 +263,15 @@ impl InvertedFConfig {
         }
     }
 
+    /// Changes the target, and with it the highest frequency and the time of a run, which so keep their number of periods.
+    /// The antenna stays as it is.
+    pub fn set_target_hz(&mut self, target_hz: f64) {
+        let ratio = target_hz / self.target_hz;
+        self.target_hz = target_hz;
+        self.f_max_hz *= ratio;
+        self.run_duration_s /= ratio;
+    }
+
     /// From the ground's far end to the end of the board with the antenna.
     pub fn board_length_m(&self) -> f64 {
         self.ground_length_m + self.shape.height_m() + self.end_gap_m
@@ -278,7 +287,8 @@ impl InvertedFConfig {
         evenly_spaced(0.8 * self.target_hz, 1.2 * self.target_hz, 17)
     }
 
-    pub(crate) fn port_center_m(&self) -> [f64; 3] {
+    /// The middle of the port, halfway up the board.
+    pub fn port_center_m(&self) -> [f64; 3] {
         let (left, right) = self.shape.feed_m();
         [
             self.side_gap_m + 0.5 * (left + right),
@@ -289,33 +299,33 @@ impl InvertedFConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         all_positive(&[
-            ("target_hz", self.target_hz),
-            ("board_thickness_m", self.board_thickness_m),
-            ("board_width_m", self.board_width_m),
-            ("ground_length_m", self.ground_length_m),
-            ("side_gap_m", self.side_gap_m),
-            ("end_gap_m", self.end_gap_m),
-            ("resolution_m", self.resolution_m),
-            ("edge_cell_m", self.edge_cell_m),
-            ("z_ref_ohms", self.z_ref_ohms),
-            ("f_max_hz", self.f_max_hz),
-            ("run_duration_s", self.run_duration_s),
+            ("The target frequency", self.target_hz),
+            ("The thickness of the board", self.board_thickness_m),
+            ("The width of the board", self.board_width_m),
+            ("The length of the ground", self.ground_length_m),
+            ("The gap at the side of the board", self.side_gap_m),
+            ("The gap at the end of the board", self.end_gap_m),
+            ("The cell size", self.resolution_m),
+            ("The cell size at edges", self.edge_cell_m),
+            ("The port impedance", self.z_ref_ohms),
+            ("The highest frequency", self.f_max_hz),
+            ("The run time", self.run_duration_s),
         ])?;
         self.shape.validate()?;
         if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
-            return Err("epsilon_r must be >= 1.0".to_owned());
+            return Err("The permittivity must be 1 or more".to_owned());
         }
         if !self.loss_tangent.is_finite() || self.loss_tangent < 0.0 {
-            return Err("loss_tangent must not be negative".to_owned());
+            return Err("The loss tangent must not be negative".to_owned());
         }
         if self.band_hz().1 > self.f_max_hz {
-            return Err("f_max_hz must be at least 1.4 times target_hz".to_owned());
+            return Err(format!("The highest frequency must be {:.1} GHz or more for this target", 1e-9 * self.band_hz().1));
         }
         if self.side_gap_m + self.shape.length_m() > self.board_width_m {
-            return Err("the antenna is longer than the board is wide".to_owned());
+            return Err("The antenna is longer than the board is wide".to_owned());
         }
         if self.ground_length_m <= FEED_GAP_DEPTH_M {
-            return Err(format!("ground_length_m must be more than {FEED_GAP_DEPTH_M}"));
+            return Err(format!("The ground must be longer than {} mm, for the gap of the feed", FEED_GAP_DEPTH_M / MM));
         }
         Ok(())
     }
