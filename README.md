@@ -34,7 +34,7 @@ Rust on WebGPU, and runs on the desktop, in the browser and from Python.
 - **Boards from KiCad or Gerber files**: see the impedance along any trace, and the voltage drop, the current in each via and the
   temperature from supply to load.
 - **Antennas**: design an inverted-F for Bluetooth, a patch or a slot, tune its length to a frequency, and see how well it
-  matches and where it radiates to. Or steer the beam of a phased array live.
+  matches, how much it loses and where it radiates to. Or steer the beam of a phased array live.
 - **Tests**: run more than 150 scenarios in the app, each checked against a known answer.
 
 <table>

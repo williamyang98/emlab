@@ -272,7 +272,7 @@ fn tdr_step_impedance_reads_matched_short_and_stepped_loads() {
 fn balanis_planar_array_and_patch_formulas_match_textbook_identities() {
     use rf_math::{
         ArrayTaper, array_taper_weights, pearson_correlation, planar_array_factor_power,
-        planar_array_progressive_phases, rectangular_patch_element_factor_power,
+        planar_array_progressive_phases, rectangular_patch_efficiency, rectangular_patch_element_factor_power,
         rectangular_patch_resonance_hz, wrap_angle_diff_deg,
     };
 
@@ -296,6 +296,11 @@ fn balanis_planar_array_and_patch_formulas_match_textbook_identities() {
     // Example 14.1 of Balanis: designed for 10 GHz on RT/duroid 5880, with its rounded dimensions
     let example = rectangular_patch_resonance_hz(9.06e-3, 11.86e-3, 1.588e-3, 2.2);
     assert!((example / 10.0e9 - 1.0).abs() < 0.005, "got {example}");
+    // By hand for the patch of the scenarios: Q is 17.3 for what it radiates, 50 for its board and 1410 for its copper
+    let efficiency = |tan, ohms| rectangular_patch_efficiency([9.0e-3, 11.4e-3, 0.9e-3], 2.2, tan, ohms, 10.59e9);
+    assert!((efficiency(0.0, 0.0) - 1.0).abs() < 1e-12);
+    assert!((efficiency(0.02, 0.0) - 1.0 / (1.0 + 17.4 / 50.0)).abs() < 0.005);
+    assert!((efficiency(0.0, 0.027) - 1.0 / (1.0 + 17.4 / 1400.0)).abs() < 0.001);
     // A thin patch on air is half a wave long
     let on_air = rectangular_patch_resonance_hz(15.0e-3, 15.0e-3, 1.0e-6, 1.0);
     assert!((on_air / (rf_math::C0_SI / 30.0e-3) - 1.0).abs() < 1e-3, "got {on_air}");

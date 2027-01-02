@@ -4,9 +4,9 @@ use ec_fdtd_3d::{
     Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, LinePort, Material, MeshReport, Mesher, Shape,
 };
 use gpu_common::primitives::Axis3D;
-use rf_math::{microstrip_hammerstad_jensen, rectangular_patch_resonance_hz};
+use rf_math::{microstrip_hammerstad_jensen, rectangular_patch_efficiency, rectangular_patch_resonance_hz};
 
-use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, evenly_spaced};
+use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, copper_surface, evenly_spaced, valid_board};
 
 /// A patch over a ground plane, in metres. Its feed reaches into it between two notches, which sets the impedance.
 ///
@@ -18,6 +18,10 @@ pub struct PatchConfig {
     /// Cell width in the substrate; the air around is graded coarser.
     pub resolution_m: f64,
     pub epsilon_r: f64,
+    pub loss_tangent: f64,
+    /// Roughness of the copper (metres): Rz, as in data sheets of foils. 0 is smooth copper, which still has a loss from its
+    /// skin effect. `None` is copper without any loss.
+    pub copper_roughness_m: Option<f64>,
     pub substrate_height_m: f64,
     /// Along the feed. It sets the resonance.
     pub patch_length_m: f64,
@@ -64,6 +68,8 @@ impl PatchConfig {
             target_hz: 10.7e9,
             resolution_m: 0.3e-3,
             epsilon_r: 2.2,
+            loss_tangent: 0.0009,
+            copper_roughness_m: Some(0.0),
             substrate_height_m: 0.9e-3,
             patch_length_m: 9.0e-3,
             patch_width_m: 11.4e-3,
@@ -81,7 +87,7 @@ impl PatchConfig {
             ntff_pml_margin: 2,
             z_ref_ohms: 50.0,
             f_max_hz: 16.0e9,
-            run_duration_s: 1.6e-9,
+            run_duration_s: 2.4e-9,
         }
     }
 
@@ -116,6 +122,15 @@ impl PatchConfig {
             self.substrate_height_m,
             self.epsilon_r,
         )
+    }
+
+    /// How much of its power the patch should radiate, by the formulas of Jackson. Without its feed, which has losses too.
+    pub fn estimated_efficiency(&self) -> f64 {
+        let freq_hz = self.estimated_resonance_hz();
+        let surface = copper_surface(self.copper_roughness_m).ok().flatten();
+        let surface_ohms = surface.map_or(0.0, |copper| copper.impedance_ohms(freq_hz).re);
+        let size_m = [self.patch_length_m, self.patch_width_m, self.substrate_height_m];
+        rectangular_patch_efficiency(size_m, self.epsilon_r, self.loss_tangent, surface_ohms, freq_hz)
     }
 
     /// The frequencies S11 is given for.
@@ -165,9 +180,8 @@ impl PatchConfig {
         if self.feed_width_m > self.patch_width_m {
             return Err("The feed is wider than the patch".to_owned());
         }
-        if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
-            return Err("The permittivity must be 1 or more".to_owned());
-        }
+        valid_board(self.epsilon_r, self.loss_tangent)?;
+        copper_surface(self.copper_roughness_m)?;
         if self.band_hz().1 > self.f_max_hz {
             return Err(format!(
                 "The patch resonates near {:.2} GHz, so the highest frequency must be {:.1} GHz or more",
@@ -198,7 +212,9 @@ impl PatchConfig {
         let inset_x = px.0 + self.inset_length_m;
 
         let mut scene = ContinuousScene::new();
-        let substrate = Material::dielectric("Substrate", self.epsilon_r as f32, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45]);
+        scene.copper_surface = copper_surface(self.copper_roughness_m)?;
+        let substrate = Material::dielectric("Substrate", self.epsilon_r as f32, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45])
+            .with_loss_tangent(self.loss_tangent as f32);
         let id = scene.add(substrate, Shape::cuboid([0.0; 3], [gx, gy, h]));
         scene.label(id, "substrate");
         let ground = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, gx), (0.0, gy)));
@@ -220,11 +236,9 @@ impl PatchConfig {
             }
         }
 
-        // Matched Norton launch: the 50 Ω termination and the soft current source share edges.
+        // A matched launch: what comes back ends in the resistor of the port
         let launch_gap = Aabb::cuboid([x0, feed_y.0, 0.0], [x0, feed_y.1, h]);
-        let id = scene.add_resistor(launch_gap, Axis3D::Z, self.z_ref_ohms as f32);
-        scene.label(id, "source_resistor");
-        let launch = scene.add_source(launch_gap, Axis3D::Z);
+        let launch = scene.add_port(launch_gap, Axis3D::Z, self.z_ref_ohms);
         scene.label(launch, SOURCE);
         let port = scene.add_line_port(LinePort::new(Axis3D::X, self.port_x_m(), feed, ground));
         scene.label(port, PORT);

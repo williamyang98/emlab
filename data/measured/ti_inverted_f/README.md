@@ -33,20 +33,21 @@ The copper of the antenna is in `ti_swru120` in `engine/antenna_3d/src/inverted_
 | Place of the antenna | At one end, 2.6 mm from the side, with its grounded end at the corner | **Measured by us in the photo** |
 | FR4 | εr 4.4, loss tangent 0.02 | **Assumed by us** |
 | Ground | On both sides, connected along its edge, and nothing else on the board | **Assumed by us** |
-| Copper | Without thickness or loss | **Assumed by us** |
+| Copper | Without thickness, and as rough as a standard foil (Rz 5 µm) | **Assumed by us** |
 
 The pin headers in the photo have a pitch of 2.54 mm, which gives its scale. With it, the antenna is 25.5 mm long and its end of
 the board without ground is 7.5 mm, where the report has 25.58 and 7.52 mm.
 
 ## What the assumptions change
 
-Our 3D solver with one thing changed at a time. The dip was measured at 2.423 GHz.
+Our 3D solver with one thing changed at a time, from copper without loss. The dip was measured at 2.423 GHz.
 
 | Change | Dip |
 | --- | ---: |
 | None | 2.385 GHz |
 | εr 4.2 or 4.6 | 2.404 or 2.365 GHz |
 | No loss in the FR4 | 2.396 GHz |
+| Loss in the copper, as we have it now | 2.381 GHz |
 | A board 2 mm narrower, or 3.8 mm shorter | 2.396 or 2.385 GHz |
 | Cells of 0.5 mm instead of 0.8 mm | 2.373 GHz |
 

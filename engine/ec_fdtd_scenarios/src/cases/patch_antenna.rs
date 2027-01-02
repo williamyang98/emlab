@@ -50,6 +50,8 @@ pub struct PatchAntennaMeasured {
     pub hpbw_e_deg: Option<f64>,
     pub hpbw_h_deg: Option<f64>,
     pub radiated_power_w: f64,
+    /// The part of the power it takes in that it radiates.
+    pub efficiency: f64,
     pub ntff_ghz: f64,
     /// E- and H-plane cuts over θ: θ (deg), dBi.
     pub cut_theta_deg: Vec<f64>,
@@ -85,9 +87,10 @@ impl ScenarioFamily for PatchAntenna {
         )
     }
 
+    /// What still rings has gone in, but not out again. At -40 dB, that is 2 % of the power.
     fn stop_rule(_spec: &PatchConfig) -> StopRule {
         StopRule::EnergyDecay {
-            decay_db: -40.0,
+            decay_db: -60.0,
             max_time_s: 3.0e-9,
         }
     }
@@ -143,7 +146,7 @@ impl ScenarioFamily for PatchAntenna {
     }
 
     /// Resonance within 8% of Balanis and matched below -10 dB, read as the port fills; then,
-    /// from the NTFF cuts, a patch's directivity, front-to-back ratio and a radiated power.
+    /// from the NTFF cuts, a patch's directivity, front-to-back ratio, efficiency and a radiated power.
     fn expectations(spec: &PatchConfig) -> Vec<Expect<PatchAntennaMeasured>> {
         type M = PatchAntennaMeasured;
         let f_balanis_ghz = spec.estimated_resonance_hz() * 1e-9;
@@ -164,6 +167,9 @@ impl ScenarioFamily for PatchAntenna {
                 .digits(2)
                 .unit("dBi"),
             Expect::above("Front-to-Back Ratio", |m: &PatchAntennaMeasured| m.front_to_back_db, 8.0).unit("dB"),
+            // The formula leaves out the feed, which loses some too
+            Expect::near("Radiation efficiency", |m: &PatchAntennaMeasured| m.efficiency, spec.estimated_efficiency(), 0.04)
+                .digits(3),
             Expect::holds("Radiated power (NTFF) positive", |m| {
                 m.radiated_power_w > 0.0 && m.radiated_power_w.is_finite()
             }),
@@ -191,6 +197,7 @@ impl ScenarioFamily for PatchAntenna {
             hpbw_e_deg: None,
             hpbw_h_deg: None,
             radiated_power_w: f64::NAN,
+            efficiency: f64::NAN,
             ntff_ghz: f64::NAN,
             cut_theta_deg: Vec::new(),
             e_plane_dbi: Vec::new(),
@@ -202,6 +209,7 @@ impl ScenarioFamily for PatchAntenna {
             m.front_to_back_db = far_field.front_to_back_db();
             [m.hpbw_e_deg, m.hpbw_h_deg] = far_field.beamwidths_deg();
             m.radiated_power_w = far_field.radiated_power();
+            m.efficiency = far_field.efficiency();
             m.ntff_ghz = far_field.freq_hz() * 1e-9;
             m.cut_theta_deg = far_field.xz_plane.theta_rad[..CUT_HALF_SAMPLES].iter().map(|t| t.to_degrees()).collect();
             m.e_plane_dbi = first_half(&far_field.xz_plane.directivity_dbi);

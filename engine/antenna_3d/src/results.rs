@@ -1,5 +1,7 @@
 //! [`AntennaResults`]: the match of an antenna at its port, and its far field.
 
+use std::f64::consts::PI;
+
 use ec_fdtd_3d::{FarFieldResult, MeshSummary};
 use rf_math::{Complex64, compute_port_spectrum};
 
@@ -88,8 +90,18 @@ impl AntennaResults {
             let (_, before, _) = match_at_port(config, mesh.dt_s, &voltage, &current);
             s11.iter().zip(&before).map(|(a, b)| (a - b).norm()).fold(0.0, f64::max)
         });
-        let resonance_range_hz = config.resonance_range_hz();
-        Self { mesh, complete, port_voltage_v, port_current_a, freqs_hz, s11, z_in_ohms, s11_drift, far_field, resonance_range_hz }
+        Self {
+            mesh,
+            complete,
+            port_voltage_v,
+            port_current_a,
+            freqs_hz,
+            s11,
+            z_in_ohms,
+            s11_drift,
+            far_field,
+            resonance_range_hz: config.resonance_range_hz(),
+        }
     }
 
     /// Whether the antenna had died down at the end of the run. If not, it resonates more sharply than the results say, and
@@ -129,6 +141,34 @@ impl AntennaResults {
     /// in [`AntennaConfig::band_hz`].
     pub fn worst_s11_db(&self, lowest_hz: f64, highest_hz: f64) -> Option<f64> {
         worst_between(&self.freqs_hz, &self.s11_db(), lowest_hz, highest_hz)
+    }
+}
+
+/// Where the power goes at [`AntennaFarField::freq_hz`], in the units of [`FarFieldResult::radiated_power`] (W s²). It is
+/// measured at the source, where the grid gets all of its power. A port on the feed is a few percent off, as its voltage and
+/// current are only those of a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AntennaPower {
+    /// What the source would give to a matched load.
+    pub available: f64,
+    /// The part of it that goes into the antenna and its feed, and doesn't come back.
+    pub accepted: f64,
+    /// The part of that which gets away from the board. The rest becomes heat.
+    pub radiated: f64,
+}
+
+impl AntennaPower {
+    /// From the voltage and the current of a source of `z_ohms`, sampled every `dt` seconds.
+    pub(crate) fn new(freq_hz: f64, z_ohms: f64, dt: f64, (v_t, i_t): (&[f64], &[f64]), radiated: f64) -> Self {
+        let at = |samples: &[f64], first_s: f64| {
+            let turn = -2.0 * PI * freq_hz;
+            let sum = |(i, v): (usize, &f64)| Complex64::cis(turn * (first_s + i as f64 * dt)).scale(*v * dt);
+            samples.iter().enumerate().map(sum).sum::<Complex64>()
+        };
+        // The current is sampled half a step after the voltage
+        let (voltage, current) = (at(v_t, 0.0), at(i_t, 0.5 * dt));
+        let available = (voltage + current.scale(z_ohms)).norm_sqr() / (8.0 * z_ohms);
+        Self { available, accepted: 0.5 * (voltage * current.conj()).re, radiated }
     }
 }
 
@@ -227,13 +267,16 @@ pub struct AntennaFarField {
     pub yz_plane: FarFieldResult,
     /// [`SPHERE_N_THETA`] rows of [`SPHERE_N_PHI`] directions.
     pub sphere: FarFieldResult,
+    pub power: AntennaPower,
 }
 
 impl AntennaFarField {
-    /// From the evaluations that a run queues, in their order. `None` if there aren't three.
-    pub(crate) fn new(evaluated: Vec<FarFieldResult>) -> Option<Self> {
+    /// From the evaluations that a run queues, in their order. `None` if there aren't three. `power` is given a frequency and
+    /// what is radiated.
+    pub(crate) fn new(evaluated: Vec<FarFieldResult>, power: impl FnOnce(f64, f64) -> AntennaPower) -> Option<Self> {
         let [xz_plane, yz_plane, sphere] = <[FarFieldResult; 3]>::try_from(evaluated).ok()?;
-        Some(Self { xz_plane, yz_plane, sphere })
+        let power = power(sphere.freqs_hz[0], sphere.radiated_power[0]);
+        Some(Self { xz_plane, yz_plane, sphere, power })
     }
 
     pub fn freq_hz(&self) -> f64 {
@@ -242,7 +285,23 @@ impl AntennaFarField {
 
     /// What the antenna radiates in all directions, as [`FarFieldResult::radiated_power`] gives it.
     pub fn radiated_power(&self) -> f64 {
-        self.sphere.radiated_power[0]
+        self.power.radiated
+    }
+
+    /// The part of the power it takes in that the antenna radiates: 1 without losses.
+    pub fn efficiency(&self) -> f64 {
+        self.power.radiated / self.power.accepted
+    }
+
+    /// How much stronger the best direction is than an antenna that radiates all it takes in, and the same everywhere.
+    pub fn gain_dbi(&self) -> f64 {
+        self.peak_dbi() + 10.0 * self.efficiency().log10()
+    }
+
+    /// The gain with what comes back to the source counted as lost too. [`FarFieldResult::realized_gain_dbi`] has it for
+    /// every direction, if it is given [`AntennaPower::available`].
+    pub fn realized_gain_dbi(&self) -> f64 {
+        self.peak_dbi() + 10.0 * (self.power.radiated / self.power.available).log10()
     }
 
     /// The highest directivity in any direction. Losses don't count, so the gain is less.
@@ -332,5 +391,9 @@ mod tests {
             assert!((s11.norm() - 1.0 / 3.0).abs() < 1e-3 && (z_in.norm() - 100.0).abs() < 0.1, "{s11} {z_in}");
         }
         assert!(match_at_port(&config, dt, &v_t[..10], &i_t[..10]).0.is_empty());
+
+        // So 8/9 of the power goes in
+        let power = AntennaPower::new(10.0e9, 50.0, dt, (&v_t, &i_t), 0.0);
+        assert!((power.accepted / power.available - 8.0 / 9.0).abs() < 1e-3, "{power:?}");
     }
 }

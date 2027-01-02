@@ -3,7 +3,10 @@
 
 use std::{
     f64::consts::FRAC_PI_2,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use ec_fdtd_3d::{
@@ -16,7 +19,7 @@ use rf_math::{gaussian_pulse_steps, gaussian_pulse_window_s, recommended_gaussia
 use crate::{
     AntennaConfig,
     config::{FAR_FIELD_BOX, PORT, SOURCE},
-    results::{AntennaFarField, AntennaResults, CUT_HALF_SAMPLES, SPHERE_N_PHI, SPHERE_N_THETA},
+    results::{AntennaFarField, AntennaPower, AntennaResults, CUT_HALF_SAMPLES, SPHERE_N_PHI, SPHERE_N_THETA},
 };
 
 /// How far the pulse, before it is differentiated, has dropped at the highest frequency (dB).
@@ -26,26 +29,10 @@ const PULSE_DELAY_SIGMAS: f64 = 5.0;
 
 /// Where the voltage and the current into the antenna are measured.
 enum Port {
-    /// Between two conductors, with a source of its own.
-    Lumped(LumpedPortHandle),
-    /// A plane on the line that leads to the antenna.
+    /// At the source.
+    Lumped,
+    /// A plane on the line that leads from the source to the antenna.
     OnLine(PortProbe),
-}
-
-impl Port {
-    fn probes(&self) -> Vec<&ProbeHandle> {
-        match self {
-            Self::Lumped(port) => vec![&port.voltage.handle, &port.current.handle],
-            Self::OnLine(port) => port.handles().to_vec(),
-        }
-    }
-
-    fn voltage_and_current(&self) -> (Vec<f64>, Vec<f64>) {
-        match self {
-            Self::Lumped(port) => port.extract_vi_from_history(),
-            Self::OnLine(port) => port.extract_vi_from_history(),
-        }
-    }
 }
 
 /// What drives and measures an antenna, without its [`Simulation`].
@@ -53,6 +40,8 @@ pub struct AntennaRun {
     pub config: AntennaConfig,
     pub mesh: MeshSummary,
     sources: [SourceHandle; 1],
+    /// With a resistor, between two conductors. All power comes from there.
+    source_port: LumpedPortHandle,
     port: Port,
     far_field_box: NtffProbeHandle,
     /// What the source is given at each step.
@@ -61,6 +50,8 @@ pub struct AntennaRun {
     pub substrate_z_mid: usize,
     /// What [`PulsedRun::set_far_field`] was given last.
     evaluated: Mutex<Option<AntennaFarField>>,
+    /// The step of the last [`PulsedRun::eval_far_field`].
+    evaluated_step: AtomicUsize,
 }
 
 impl AntennaRun {
@@ -85,7 +76,19 @@ impl AntennaRun {
     /// The results without the far field.
     fn at_port(&self, steps_completed: usize) -> AntennaResults {
         let complete = steps_completed >= self.total_steps();
-        AntennaResults::new(&self.config, self.mesh.clone(), complete, self.port.voltage_and_current(), None)
+        let voltage_and_current = match &self.port {
+            Port::Lumped => self.source_port.extract_vi_from_history(),
+            Port::OnLine(port) => port.extract_vi_from_history(),
+        };
+        AntennaResults::new(&self.config, self.mesh.clone(), complete, voltage_and_current, None)
+    }
+
+    /// What goes in at `freq_hz` up to the step that the far field is of.
+    fn power(&self, freq_hz: f64, radiated: f64) -> AntennaPower {
+        let (voltage, current) = self.source_port.extract_vi_from_history();
+        let steps = voltage.len().min(self.evaluated_step.load(Ordering::Relaxed));
+        let samples = (&voltage[..steps], &current[..steps]);
+        AntennaPower::new(freq_hz, self.source_port.impedance_ohms, self.mesh.dt_s, samples, radiated)
     }
 
     /// The index of the recorded far-field frequency that is nearest to the resonance.
@@ -109,7 +112,11 @@ impl PulsedRun for AntennaRun {
     }
 
     fn probes(&self) -> Vec<&ProbeHandle> {
-        self.port.probes()
+        let mut probes = vec![&self.source_port.voltage.handle, &self.source_port.current.handle];
+        if let Port::OnLine(port) = &self.port {
+            probes.extend(port.handles());
+        }
+        probes
     }
 
     fn total_steps(&self) -> usize {
@@ -129,6 +136,7 @@ impl PulsedRun for AntennaRun {
         if sim.current_step() == 0 {
             return Ok(Vec::new());
         }
+        self.evaluated_step.store(sim.current_step(), Ordering::Relaxed);
         let freq = [self.resonant_far_field(sim.current_step())];
         let (at, freq) = (&self.far_field_box, Some(&freq[..]));
         let tickets = [
@@ -140,7 +148,8 @@ impl PulsedRun for AntennaRun {
     }
 
     fn set_far_field(&self, evaluated: Vec<FarFieldResult>) {
-        *self.evaluated() = AntennaFarField::new(evaluated);
+        let far_field = AntennaFarField::new(evaluated, |freq_hz, radiated| self.power(freq_hz, radiated));
+        *self.evaluated() = far_field;
     }
 }
 
@@ -193,24 +202,24 @@ impl AntennaSimulation {
         let far_field_box = scene.find_far_field(FAR_FIELD_BOX)?;
         let substrate_z_mid = report.grid.cell_at(config.port_center_m().into())?.z;
         let sim = discrete.bake_simulation(stream).map_err(|e| e.to_string())?;
-        let (port, source, peak) = if let Ok(port) = scene.find_port(PORT) {
-            let port = sim.port(port).cloned().ok_or("the port was not baked")?;
-            let source = port.source.ok_or("the port has no source")?;
-            let peak = port.source_value(1.0);
-            (Port::Lumped(port), source, peak)
+        let (source_port, port) = if let Ok(port) = scene.find_port(PORT) {
+            (port, Port::Lumped)
         } else {
             let port = sim.line_port(scene.find_line_port(PORT)?).cloned().ok_or("the port was not baked")?;
-            let source = sim.source(scene.find_source(SOURCE)?).ok_or("the source was not baked")?;
-            (Port::OnLine(port), source, 1.0)
+            (scene.find_port(SOURCE)?, Port::OnLine(port))
         };
+        let source_port = sim.port(source_port).cloned().ok_or("the source was not baked")?;
+        let peak = source_port.source_value(1.0);
         let run = AntennaRun {
-            sources: [source],
+            sources: [source_port.source.ok_or("the port has no source")?],
+            source_port,
             port,
             far_field_box: sim.far_field(far_field_box).cloned().ok_or("the far-field box was not baked")?,
             pulse: differentiated_pulse(sim.dt(), config.f_max_hz()).into_iter().map(|v| peak * v).collect(),
             substrate_z_mid,
             mesh: report.summary(sim.dt()),
             evaluated: Mutex::new(None),
+            evaluated_step: AtomicUsize::new(0),
             config,
         };
         Ok(Self { sim, run })

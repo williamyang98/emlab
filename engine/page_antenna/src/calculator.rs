@@ -10,7 +10,7 @@ use visualiser_ui::{
     plot_panel::{PolarPlotState, polar_chart},
     ui::{
         self, ComparedColumn, ComparedRow, LengthSetting, Mesher3dFields, Palette, Tone,
-        cells::{self, Cells},
+        cells::{self, Cells, copper_loss_fields},
         icon_text, icons,
         layer_table::size_unit_picker,
     },
@@ -68,7 +68,7 @@ fn permittivity_ui(ui: &mut Ui, cells: &mut Cells, epsilon_r: &mut f64) {
 }
 
 fn loss_tangent_ui(ui: &mut Ui, cells: &mut Cells, loss_tangent: &mut f64) {
-    let help = "How much of the field the board turns into heat. FR4 has about 0.02.";
+    let help = "How much of the field the board turns into heat. FR4 has about 0.02, and boards for high frequencies 0.001 to 0.004.";
     let field = DragValue::new(loss_tangent).speed(0.0005).range(0.0..=0.1).max_decimals(4);
     number_ui(ui, cells, ("Loss tangent", "tan δ"), help, field);
 }
@@ -147,6 +147,16 @@ fn single_readings(config: &AntennaConfig, results: Option<&AntennaResults>) -> 
             "Matched band",
             "Where S11 is below −10 dB, around the resonance",
             band.map(|(from, to)| format!("{:.2} – {:.2} GHz", from / GHZ, to / GHZ)),
+        ),
+        (
+            "Efficiency",
+            "The part of the power it takes in that it radiates. The board and the copper turn the rest into heat",
+            far_field.map(|f| format!("{:.0} %", 100.0 * f.efficiency())),
+        ),
+        (
+            "Gain",
+            "How strong the best direction is: the directivity, less what the board and the copper turn into heat",
+            far_field.map(|f| unsigned_zero(format!("{:.1} dBi", f.gain_dbi()))),
         ),
         ("Directivity", "How much stronger the best direction is than the average of all", far_field.map(|f| format!("{:.1} dBi", f.peak_dbi()))),
         ("Front to back", "How much stronger it radiates above the board than below", far_field.map(|f| unsigned_zero(format!("{:.1} dB", f.front_to_back_db())))),
@@ -276,7 +286,10 @@ impl AntennaPage {
         self.sizes_panel(ui, "Board", false, |page, ui| {
             let mut cells = Cells::new(ui, "board");
             permittivity_ui(ui, &mut cells, &mut page.design.patch.epsilon_r);
+            loss_tangent_ui(ui, &mut cells, &mut page.design.patch.loss_tangent);
             sizes_ui(ui, &mut cells, page.unit, PATCH_BOARD_SIZES, &mut page.design.patch, &first, problem);
+            cells.end_row();
+            copper_loss_fields(ui, &mut cells, &mut page.design.patch.copper_roughness_m);
             cells
         });
         let config = &mut self.design.patch;
@@ -320,6 +333,8 @@ impl AntennaPage {
             permittivity_ui(ui, &mut cells, &mut page.design.inverted_f.epsilon_r);
             loss_tangent_ui(ui, &mut cells, &mut page.design.inverted_f.loss_tangent);
             sizes_ui(ui, &mut cells, page.unit, INVERTED_F_BOARD_SIZES, &mut page.design.inverted_f, &first, problem);
+            cells.end_row();
+            copper_loss_fields(ui, &mut cells, &mut page.design.inverted_f.copper_roughness_m);
             cells
         });
         let config = &mut self.design.inverted_f;
@@ -357,6 +372,8 @@ impl AntennaPage {
                 sizes_ui(ui, &mut cells, page.unit, SLOT_LAYER_SIZES, line, &first_line, problem_of_line);
             }
             sizes_ui(ui, &mut cells, page.unit, SLOT_BOARD_SIZES, slot, &first, problem);
+            cells.end_row();
+            copper_loss_fields(ui, &mut cells, &mut slot.copper_roughness_m);
             cells
         });
         let config = &mut self.design.slot;
@@ -483,7 +500,8 @@ impl AntennaPage {
         let was_too_short = self.single_run().is_some_and(|run| run.results.was_long_enough() == Some(false));
         if was_too_short && fit == Fit::Current {
             ui.add_space(4.0);
-            let text = "The antenna still rang at the end of the run, so its band is narrower than it says here.";
+            let text = "The antenna still rang at the end of the run, so its band is narrower than it says here, and its \
+                        efficiency higher.";
             ui.colored_label(Tone::Warn.in_ui(ui), icon_text(icons::ICON_WARNING, text));
             if ui.button("Double the run time").on_hover_text("For the next run").clicked() {
                 self.design.double_run_time();
@@ -601,6 +619,7 @@ impl AntennaPage {
                 let (length, width) = design.patch.ground_size_m();
                 facts_ui(ui, &[
                     ("Resonance by formula", format!("{:.2} GHz", design.patch.estimated_resonance_hz() / GHZ)),
+                    ("Efficiency by formula", format!("{:.0} %", 100.0 * design.patch.estimated_efficiency())),
                     ("Feed line by formula", format!("{:.1} Ω", design.patch.feed_z0_ohms())),
                     ("Board", format!("{} × {}", unit.format(length), unit.format(width))),
                 ]);

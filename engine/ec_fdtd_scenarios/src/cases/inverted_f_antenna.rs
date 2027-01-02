@@ -49,7 +49,7 @@ pub static TI_2_4GHZ: Variant<InvertedFAntenna> = Variant {
     spec: InvertedFConfig::ti_cc2430db,
 };
 
-/// The match at the feed and, once the far field is in, its peak (NaN until then).
+/// The match at the feed and, once the far field is in, its largest gain (NaN until then).
 #[derive(Clone, Debug)]
 pub struct InvertedFMeasured {
     pub dip_ghz: f64,
@@ -61,7 +61,7 @@ pub struct InvertedFMeasured {
     pub s11_db: Vec<f64>,
     /// The voltage at the port, a sample for each step.
     pub v_port: Vec<f64>,
-    pub peak_dbi: f64,
+    pub gain_dbi: f64,
 }
 
 impl ScenarioFamily for InvertedFAntenna {
@@ -129,7 +129,7 @@ impl ScenarioFamily for InvertedFAntenna {
     }
 
     /// What we had to assume about the board is worth 1 to 3 % in frequency. The match only has to be good enough to use,
-    /// as a small shift of the dip changes S11 a lot. The peak of our directivity leaves out the losses that the measured gain includes.
+    /// as a small shift of the dip changes S11 a lot.
     fn expectations(_spec: &InvertedFConfig) -> Vec<Expect<InvertedFMeasured>> {
         type M = InvertedFMeasured;
         let measured = Measurement::load();
@@ -143,7 +143,7 @@ impl ScenarioFamily for InvertedFAntenna {
                 .digits(1)
                 .unit("dB")
                 .live(),
-            Expect::near("Peak directivity against the gain", |m: &M| m.peak_dbi, measured.largest_gain_dbi, 1.5)
+            Expect::near("Largest gain", |m: &M| m.gain_dbi, measured.largest_gain_dbi, 1.5)
                 .digits(2)
                 .unit("dBi"),
         ]
@@ -162,14 +162,14 @@ impl ScenarioFamily for InvertedFAntenna {
             worst_in_bluetooth_db: results.worst_s11_db(BLUETOOTH_HZ.0, BLUETOOTH_HZ.1).unwrap_or(f64::NAN),
             s11_db: results.s11_db(),
             freqs_ghz: results.freqs_hz.iter().map(|f| f * 1e-9).collect(),
-            peak_dbi: results.far_field.map_or(f64::NAN, |far_field| far_field.peak_dbi()),
+            gain_dbi: results.far_field.map_or(f64::NAN, |far_field| far_field.gain_dbi()),
             v_port: results.port_voltage_v,
         })
     }
 
-    /// The directivity waits for the far field.
+    /// The gain waits for the far field.
     fn settled(_cx: Cx<'_, Self>, m: &InvertedFMeasured) -> bool {
-        m.peak_dbi.is_finite()
+        m.gain_dbi.is_finite()
     }
 
     fn plots(cx: Cx<'_, Self>, measured: Option<&InvertedFMeasured>) -> Vec<PlotData> {
@@ -193,7 +193,7 @@ impl ScenarioFamily for InvertedFAntenna {
 
     fn summary(cx: Cx<'_, Self>, m: &InvertedFMeasured) -> String {
         let measured = Measurement::load();
-        let far = if m.peak_dbi.is_finite() { format!(", D_max={:.2} dBi", m.peak_dbi) } else { String::new() };
+        let far = if m.gain_dbi.is_finite() { format!(", gain {:.2} dBi", m.gain_dbi) } else { String::new() };
         format!(
             "{:.3} GHz at {:.1} dB, measured {:.3} GHz at {:.1} dB; band {:.2} to {:.2} GHz{far} ({} steps)",
             m.dip_ghz, m.dip_db, measured.dip_ghz, measured.dip_db, m.band_ghz.0, m.band_ghz.1, cx.step

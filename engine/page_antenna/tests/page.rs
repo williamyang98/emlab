@@ -182,6 +182,25 @@ fn gpu_the_length_is_tuned_for_the_target_and_an_edit_ends_it() {
 }
 
 #[test]
+fn gpu_losses_make_the_gain_less_than_the_directivity() {
+    let mut h = harness(AntennaKind::Patch);
+    h.state_mut().design_mut().patch.loss_tangent = 0.02;
+    run(&mut h);
+    assert!(shows(&h, "Efficiency") && shows(&h, "Gain"));
+    let results = h.state().single_driver().unwrap().latest().unwrap().1.clone();
+    let far_field = results.far_field.as_ref().unwrap();
+    let (efficiency, lost_db) = (far_field.efficiency(), far_field.peak_dbi() - far_field.gain_dbi());
+    assert!((0.5..0.8).contains(&efficiency) && lost_db > 1.0, "{efficiency}, {lost_db} dB");
+    let shown = format!("{:.0} %", 100.0 * efficiency);
+    assert!(shows(&h, &shown), "{shown}");
+
+    click(&mut h, "Copper loss");
+    assert_eq!(h.state().design().patch.copper_roughness_m, None);
+    assert_eq!(chip(&h), "Outdated");
+    assert!(shows(&h, "without copper loss"));
+}
+
+#[test]
 fn gpu_a_run_that_was_too_short_says_so() {
     let mut h = harness(AntennaKind::InvertedF);
     h.state_mut().design_mut().inverted_f.run_duration_s = 1.0e-9;

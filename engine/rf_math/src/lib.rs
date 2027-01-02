@@ -1448,6 +1448,38 @@ pub fn rectangular_patch_resonance_hz(length_m: f64, width_m: f64, height_m: f64
     C0_SI / (2.0 * l_eff * eps_reff.sqrt())
 }
 
+/// Radiation efficiency of a rectangular microstrip patch at its resonance, for a thin substrate: how much of the power it
+/// takes in gets away from it. `size_m` is its resonant length, its width and the height of the substrate, and
+/// `surface_ohms` the resistance of a square of the copper.
+///
+/// Waves along the substrate count as radiated, as they leave at the edges of a board that isn't endless.
+///
+/// Reference: D. R. Jackson, *ECE 6345*, University of Houston, Notes 16, "CAD for Gain and Efficiency", after D. R. Jackson
+/// and N. G. Alexopoulos, "Simple approximate formulas for input resistance, bandwidth, and efficiency of a resonant
+/// rectangular patch", *IEEE Trans. Antennas Propag.*, 1991.
+pub fn rectangular_patch_efficiency(
+    size_m: [f64; 3],
+    epsilon_r: f64,
+    loss_tangent: f64,
+    surface_ohms: f64,
+    freq_hz: f64,
+) -> f64 {
+    const A2: f64 = -0.16605;
+    const A4: f64 = 0.00761;
+    const C2: f64 = -0.0914153;
+    // In radians at the speed of light
+    let [length, width, height] = size_m.map(|m| 2.0 * PI * freq_hz / C0_SI * m);
+    let (l2, w2) = (length * length, width * width);
+    let c1 = 1.0 - 1.0 / epsilon_r + 0.4 / (epsilon_r * epsilon_r);
+    // What a patch radiates over what a small dipole with its current does
+    let p = 1.0 + A2 / 10.0 * w2 + (A2 * A2 + 2.0 * A4) * (3.0 / 560.0) * w2 * w2 + C2 / 5.0 * l2 + A2 * C2 / 70.0 * w2 * l2;
+    let space = 8.0 / (3.0 * PI) / epsilon_r * (width / length) * height * c1 * p;
+    let along_board = space * height * (3.0 * PI / 4.0) / c1 * (1.0 - 1.0 / epsilon_r).powi(3);
+    let radiated = space + along_board;
+    let lost = loss_tangent + 2.0 * surface_ohms / (ETA_0_SI * height);
+    radiated / (radiated + lost)
+}
+
 /// Two-slot cavity-model element factor (linear power) for a rectangular microstrip patch of
 /// resonant length `length_m` (along `X`, E-plane) and width `width_m` (along `Y`, H-plane) over
 /// an infinite ground plane (`+Z` upper hemisphere, `0` for `cos(theta) <= 0`).

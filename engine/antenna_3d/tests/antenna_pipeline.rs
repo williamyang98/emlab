@@ -35,6 +35,9 @@ fn impossible_patches_are_refused() {
         PatchConfig { feed_width_m: 1.1 * good.patch_width_m, ..good.clone() },
         PatchConfig { epsilon_r: 0.9, ..good.clone() },
         PatchConfig { epsilon_r: f64::NAN, ..good.clone() },
+        PatchConfig { epsilon_r: 1.0, ..good.clone() },
+        PatchConfig { loss_tangent: f64::NAN, ..good.clone() },
+        PatchConfig { copper_roughness_m: Some(1.0e-3), ..good.clone() },
         PatchConfig { f_max_hz: good.target_hz, ..good.clone() },
     ] {
         assert!(bad.validate().is_err() && bad.build().is_err(), "{bad:?}");
@@ -56,6 +59,7 @@ fn impossible_inverted_fs_are_refused() {
         InvertedFConfig { board_width_m: arm.arm_length_m, ..good.clone() },
         InvertedFConfig { ground_length_m: 1.0e-3, ..good.clone() },
         InvertedFConfig { loss_tangent: -0.01, ..good.clone() },
+        InvertedFConfig { copper_roughness_m: Some(-1.0e-6), ..good.clone() },
         InvertedFConfig { f_max_hz: good.target_hz, ..good.clone() },
     ] {
         assert!(bad.validate().is_err() && bad.build().is_err(), "{bad:?}");
@@ -75,6 +79,7 @@ fn impossible_slots_are_refused() {
     for bad in [
         SlotConfig { slot_width_m: good.slot_length_m, ..good.clone() },
         SlotConfig { slot_length_m: f64::NAN, ..good.clone() },
+        SlotConfig { copper_roughness_m: Some(f64::NAN), ..good.clone() },
         SlotConfig { ground_beside_m: 2.5e-3, ..good.clone() },
         SlotConfig { f_max_hz: good.target_hz, ..good.clone() },
         with_trace(&good, SlotMicrostrip { feed_offset_m: 0.5 * good.slot_length_m, ..line }),
@@ -96,8 +101,9 @@ fn slots_mesh_without_a_violation() {
     for config in [SlotConfig::bluetooth(), SlotConfig::bare_plate_10ghz()] {
         let (_, discrete, report) = config.mesh().unwrap();
         assert!(report.violations.is_empty(), "{:?}", report.violations);
-        let lumped = usize::from(config.feed == SlotFeed::Direct);
-        assert_eq!((discrete.ports.len(), discrete.line_ports.len()), (lumped, 1 - lumped));
+        // The source is a port too
+        let on_line = usize::from(config.feed != SlotFeed::Direct);
+        assert_eq!((discrete.ports.len(), discrete.line_ports.len()), (1, on_line));
     }
 }
 
@@ -175,6 +181,8 @@ fn assert_same(a: &AntennaResults, b: &AntennaResults) {
     assert_eq!(a.s11, b.s11);
     let directivity = |r: &AntennaResults| r.far_field.as_ref().unwrap().sphere.directivity_dbi.clone();
     assert_eq!(directivity(a), directivity(b));
+    let power = |r: &AntennaResults| r.far_field.as_ref().unwrap().power;
+    assert_eq!(power(a), power(b));
 }
 
 #[pollster::test]
@@ -216,7 +224,7 @@ async fn gpu_a_run_says_if_it_was_too_short() {
         SlotConfig { run_duration_s: 1.5e-9, ..SlotConfig::bluetooth() }.into(),
     ] {
         let results = simulate_antenna(&ctx, config).await.unwrap();
-        println!("drift {:?}", results.s11_drift);
+        println!("drift {:?}, {:.3} radiated", results.s11_drift, results.far_field.as_ref().unwrap().efficiency());
         assert_eq!(results.was_long_enough(), Some(false));
     }
 }
@@ -236,7 +244,7 @@ async fn gpu_the_default_runs_are_long_enough() {
         let mut bands = Vec::new();
         for config in [config, longer] {
             let results = simulate_antenna(&ctx, config).await.unwrap();
-            println!("drift {:?}", results.s11_drift);
+            println!("drift {:?}, {:.3} radiated", results.s11_drift, results.far_field.as_ref().unwrap().efficiency());
             assert_eq!(results.was_long_enough(), Some(true));
             bands.push(results.resonance().unwrap().bandwidth_hz().unwrap());
         }
@@ -300,7 +308,8 @@ async fn gpu_the_stub_of_a_slot_adds_the_reactance_of_an_open_line() {
     // What the trace sees where it crosses the middle of the slot, for each stub and frequency
     let mut seen = Vec::new();
     for stub_length_m in lengths {
-        let config = with_trace(&SlotConfig::bluetooth(), SlotMicrostrip { stub_length_m, ..line });
+        let slot = SlotConfig { copper_roughness_m: None, ..SlotConfig::bluetooth() };
+        let config = with_trace(&slot, SlotMicrostrip { stub_length_m, ..line });
         let from_port = config.slot_center_m()[1] - config.port_center_m()[1];
         let results = simulate_antenna(&ctx, config).await.unwrap();
         seen.push(freqs.map(|f| {
@@ -393,4 +402,52 @@ async fn gpu_a_target_out_of_reach_gives_the_length_that_comes_closest() {
     assert!(matches!(tuning.status(), SearchStatus::OutOfBounds { .. }));
     let best = tuning.best().unwrap();
     assert!((best.config.length_m().unwrap() - 37.0e-3).abs() < 1e-9 && best.target_error < 0.0);
+}
+
+/// All power that goes in has to come out again, whatever the antenna and its feed are like.
+#[pollster::test]
+async fn gpu_without_losses_all_power_is_radiated() {
+    let ctx = get_test_context().await;
+    let perfect = None;
+    let patch = PatchConfig { loss_tangent: 0.0, copper_roughness_m: perfect, resolution_m: 0.45e-3, ..PatchConfig::rogers_10ghz() };
+    let inverted_f = InvertedFConfig {
+        loss_tangent: 0.0,
+        copper_roughness_m: perfect,
+        resolution_m: 1.2e-3,
+        edge_cell_m: 0.4e-3,
+        ..InvertedFConfig::bluetooth()
+    };
+    let slot = SlotConfig { copper_roughness_m: perfect, resolution_m: 1.2e-3, ..SlotConfig::bluetooth() };
+    let slot = with_trace(&slot, SlotMicrostrip { loss_tangent: 0.0, ..SlotMicrostrip::bluetooth() });
+    for config in [AntennaConfig::from(patch), inverted_f.into(), slot.into(), SlotConfig::bare_plate_10ghz().into()] {
+        let far_field = simulate_antenna(&ctx, config).await.unwrap().far_field.unwrap();
+        let (directivity, gain, realized) = (far_field.peak_dbi(), far_field.gain_dbi(), far_field.realized_gain_dbi());
+        println!("{:.2} %, {directivity:.2} {gain:.2} {realized:.2} dBi", 100.0 * far_field.efficiency());
+        assert!((far_field.efficiency() - 1.0).abs() < 0.01);
+        assert!((gain - directivity).abs() < 0.05 && realized < gain);
+        // The same number from the solver's own function, in the best of the directions on the sphere
+        let all = far_field.sphere.realized_gain_dbi(&[far_field.power.available]);
+        let highest = all.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        assert!((highest - realized).abs() < 0.05, "{highest} {realized}");
+    }
+}
+
+#[pollster::test]
+async fn gpu_the_losses_of_a_patch_cost_what_its_formula_says() {
+    let ctx = get_test_context().await;
+    let perfect = PatchConfig {
+        loss_tangent: 0.0,
+        copper_roughness_m: None,
+        resolution_m: 0.45e-3,
+        ..PatchConfig::rogers_10ghz()
+    };
+    for (loss_tangent, copper_roughness_m, most_off) in [(0.01, None, 0.07), (0.02, None, 0.09), (0.0, Some(0.0), 0.02)] {
+        let config = PatchConfig { loss_tangent, copper_roughness_m, ..perfect.clone() };
+        let expected = config.estimated_efficiency();
+        let results = simulate_antenna(&ctx, config).await.unwrap();
+        let efficiency = results.far_field.unwrap().efficiency();
+        println!("tan {loss_tangent}, copper {copper_roughness_m:?}: {efficiency:.3}, by formula {expected:.3}");
+        // The feed loses some too, which the formula leaves out
+        assert!(efficiency < expected && expected - efficiency < most_off);
+    }
 }

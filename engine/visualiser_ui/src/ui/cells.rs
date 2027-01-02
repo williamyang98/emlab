@@ -194,7 +194,11 @@ pub fn name(response: &Response, name: String) {
 
 /// The loss of the copper of the traces and the ground: a tick, and how rough the copper is (Rz).
 pub fn copper_loss_ui(ui: &mut Ui, roughness_m: &mut Option<f64>) {
-    let cells = &mut Cells::new(ui, "traces");
+    copper_loss_fields(ui, &mut Cells::new(ui, "traces"), roughness_m);
+}
+
+/// The same among other fields.
+pub fn copper_loss_fields(ui: &mut Ui, cells: &mut Cells, roughness_m: &mut Option<f64>) {
     let mut has_loss = roughness_m.is_some();
     let help = "The current flows in a thin skin of the traces and the ground under them, which turns some of the \
                 signal into heat.";

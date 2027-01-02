@@ -15,7 +15,7 @@ use ec_fdtd_3d::{
 use gpu_common::primitives::Axis3D;
 use rf_math::{C0_SI, ETA_0_SI, MicrostripAnalytics, microstrip_hammerstad_jensen};
 
-use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, evenly_spaced};
+use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, copper_surface, evenly_spaced, valid_board};
 
 const MM: f64 = 1e-3;
 
@@ -74,12 +74,7 @@ impl SlotMicrostrip {
             ("The width of the feed", self.feed_width_m),
             ("The length of the stub", self.stub_length_m),
         ])?;
-        if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
-            return Err("The permittivity must be 1 or more".to_owned());
-        }
-        if !self.loss_tangent.is_finite() || self.loss_tangent < 0.0 {
-            return Err("The loss tangent must not be negative".to_owned());
-        }
+        valid_board(self.epsilon_r, self.loss_tangent)?;
         if !self.feed_offset_m.is_finite() || self.feed_offset_m.abs() + 0.5 * self.feed_width_m > 0.5 * slot.slot_length_m {
             return Err("The feed misses the slot: move it closer to the middle".to_owned());
         }
@@ -112,6 +107,9 @@ pub struct SlotConfig {
     pub ground_past_ends_m: f64,
     /// Ground on both sides of the slot.
     pub ground_beside_m: f64,
+    /// Roughness of the copper (metres): Rz, as in data sheets of foils. 0 is smooth copper, which still has a loss from its
+    /// skin effect. `None` is copper without any loss.
+    pub copper_roughness_m: Option<f64>,
 
     /// Largest cells in the board, or around a bare plate.
     pub resolution_m: f64,
@@ -140,6 +138,7 @@ impl SlotConfig {
             feed: SlotFeed::Microstrip(SlotMicrostrip::bluetooth()),
             ground_past_ends_m: 10.0 * MM,
             ground_beside_m: 24.0 * MM,
+            copper_roughness_m: Some(5.0e-6),
             resolution_m: 0.8 * MM,
             pml_cells: 8,
             ntff_pml_margin: 2,
@@ -158,6 +157,7 @@ impl SlotConfig {
             feed: SlotFeed::Direct,
             ground_past_ends_m: 6.0 * MM,
             ground_beside_m: 9.0 * MM,
+            copper_roughness_m: None,
             resolution_m: 0.5 * MM,
             pml_cells: 8,
             ntff_pml_margin: 2,
@@ -233,6 +233,7 @@ impl SlotConfig {
             ("The highest frequency", self.f_max_hz),
             ("The run time", self.run_duration_s),
         ])?;
+        copper_surface(self.copper_roughness_m)?;
         if self.slot_width_m >= self.slot_length_m {
             return Err("The slot is wider than it is long".to_owned());
         }
@@ -258,6 +259,7 @@ impl SlotConfig {
         let (slot_x, slot_y) = (around(xc, self.slot_length_m), around(yc, self.slot_width_m));
 
         let mut scene = ContinuousScene::new();
+        scene.copper_surface = copper_surface(self.copper_roughness_m)?;
         if let SlotFeed::Microstrip(line) = &self.feed {
             let board = Material::dielectric("Board", line.epsilon_r as f32, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45])
                 .with_loss_tangent(line.loss_tangent as f32);
@@ -279,11 +281,9 @@ impl SlotConfig {
                 let trace = Shape::sheet_xy(h, x, (LAUNCH_M, yc + line.stub_length_m));
                 let feed = scene.add(Material::pec(), trace);
                 scene.label(feed, "feed");
-                // The resistor and the source share their edges, so that the source is matched
+                // What comes back ends in the resistor of the port
                 let launch = Aabb::cuboid([x.0, LAUNCH_M, 0.0], [x.1, LAUNCH_M, h]);
-                let id = scene.add_resistor(launch, Axis3D::Z, self.z_ref_ohms as f32);
-                scene.label(id, "source_resistor");
-                let source = scene.add_source(launch, Axis3D::Z);
+                let source = scene.add_port(launch, Axis3D::Z, self.z_ref_ohms);
                 scene.label(source, SOURCE);
                 let port = scene.add_line_port(LinePort::new(Axis3D::Y, self.port_center_m()[1], feed, ground));
                 scene.label(port, PORT);

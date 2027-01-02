@@ -298,6 +298,16 @@ impl Changes {
         self.number("tan δ", from_loss, to_loss, |v| format!("{v:.4}"));
     }
 
+    /// How rough the copper is, if it has losses.
+    fn copper(&mut self, from: &AntennaConfig, to: &AntennaConfig) {
+        match (from.copper_roughness_m(), to.copper_roughness_m()) {
+            (Some(from), Some(to)) => self.number("Rz", from, to, |m| format!("{:.1} µm", m * 1e6)),
+            (None, Some(_)) => self.found.push("with copper loss".to_owned()),
+            (Some(_), None) => self.found.push("without copper loss".to_owned()),
+            (None, None) => {}
+        }
+    }
+
     fn signal(&mut self, from: &AntennaConfig, to: &AntennaConfig) {
         self.number("port", from.z_ref_ohms(), to.z_ref_ohms(), ohms);
         // They follow the target, but not that of a patch
@@ -335,7 +345,7 @@ pub fn single_changes(from: &AntennaConfig, to: &AntennaConfig, unit: LengthUnit
     match (from, to) {
         (AntennaConfig::Patch(a), AntennaConfig::Patch(b)) => {
             changes.sizes(PATCH_SIZES, a, b);
-            changes.number("εr", a.epsilon_r, b.epsilon_r, plain);
+            changes.board((a.epsilon_r, a.loss_tangent), (b.epsilon_r, b.loss_tangent));
             changes.sizes(PATCH_BOARD_SIZES, a, b);
         }
         (AntennaConfig::InvertedF(a), AntennaConfig::InvertedF(b)) => {
@@ -364,6 +374,7 @@ pub fn single_changes(from: &AntennaConfig, to: &AntennaConfig, unit: LengthUnit
         }
         _ => return vec!["another kind of antenna".to_owned()],
     }
+    changes.copper(from, to);
     changes.signal(from, to);
     changes.done(from.gives_the_same(to))
 }
@@ -435,6 +446,11 @@ mod tests {
         assert_eq!(single_changes(&patch.clone().into(), &longer.into(), mm), ["L 9.00 → 9.50 mm"]);
         let finer = PatchConfig { resolution_m: 0.2 * MM, ..patch.clone() };
         assert_eq!(single_changes(&patch.clone().into(), &finer.into(), mm), ["the settings of 3D"]);
+        let rough = PatchConfig { copper_roughness_m: Some(2.0e-6), loss_tangent: 0.002, ..patch.clone() };
+        let changes = single_changes(&patch.clone().into(), &rough.clone().into(), mm);
+        assert_eq!(changes, ["tan δ 0.0009 → 0.0020", "Rz 0.0 → 2.0 µm"]);
+        let perfect = PatchConfig { copper_roughness_m: None, ..rough.clone() };
+        assert_eq!(single_changes(&rough.into(), &perfect.into(), mm), ["without copper loss"]);
         let mut inverted_f = InvertedFConfig::bluetooth();
         let before = AntennaConfig::from(inverted_f.clone());
         assert_eq!(single_changes(&patch.into(), &before, mm), ["another kind of antenna"]);

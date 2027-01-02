@@ -14,7 +14,7 @@
 use ec_fdtd_3d::{Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, Material, MeshReport, Mesher, Shape};
 use gpu_common::primitives::Axis3D;
 
-use crate::config::{FAR_FIELD_BOX, PORT, all_positive, evenly_spaced};
+use crate::config::{FAR_FIELD_BOX, PORT, all_positive, copper_surface, evenly_spaced, valid_board};
 
 const MM: f64 = 1e-3;
 
@@ -196,6 +196,9 @@ pub struct InvertedFConfig {
     /// Of the board.
     pub epsilon_r: f64,
     pub loss_tangent: f64,
+    /// Roughness of the copper (metres): Rz, as in data sheets of foils. 0 is smooth copper, which still has a loss from its
+    /// skin effect. `None` is copper without any loss.
+    pub copper_roughness_m: Option<f64>,
     pub board_thickness_m: f64,
     /// Along the arm.
     pub board_width_m: f64,
@@ -234,6 +237,7 @@ impl InvertedFConfig {
             target_hz: 2.44e9,
             epsilon_r: 4.4,
             loss_tangent: 0.02,
+            copper_roughness_m: Some(5.0e-6),
             board_thickness_m: 1.6 * MM,
             board_width_m: 35.0 * MM,
             ground_length_m: 50.0 * MM,
@@ -312,12 +316,8 @@ impl InvertedFConfig {
             ("The run time", self.run_duration_s),
         ])?;
         self.shape.validate()?;
-        if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
-            return Err("The permittivity must be 1 or more".to_owned());
-        }
-        if !self.loss_tangent.is_finite() || self.loss_tangent < 0.0 {
-            return Err("The loss tangent must not be negative".to_owned());
-        }
+        valid_board(self.epsilon_r, self.loss_tangent)?;
+        copper_surface(self.copper_roughness_m)?;
         if self.band_hz().1 > self.f_max_hz {
             return Err(format!("The highest frequency must be {:.1} GHz or more for this target", 1e-9 * self.band_hz().1));
         }
@@ -343,6 +343,7 @@ impl InvertedFConfig {
         let (gap_left, gap_right) = on_board(self.shape.ground_gap_m());
 
         let mut scene = ContinuousScene::new();
+        scene.copper_surface = copper_surface(self.copper_roughness_m)?;
         let board = Material::dielectric("Board", self.epsilon_r as f32, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45])
             .with_loss_tangent(self.loss_tangent as f32);
         let id = scene.add(board, Shape::cuboid([0.0; 3], [width, self.board_length_m(), h]));

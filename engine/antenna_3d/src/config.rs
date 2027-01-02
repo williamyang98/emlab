@@ -1,13 +1,14 @@
 //! [`AntennaConfig`]: any of the antennas. What a run needs to know is the same for all of them.
 
-use ec_fdtd_3d::{ContinuousScene, DiscreteScene, MeshReport, Mesher};
+use ec_fdtd_3d::{COPPER_SIGMA, ContinuousScene, DiscreteScene, MeshReport, Mesher};
+use rf_math::{CopperSurface, max_loss_tangent};
 
 use crate::{InvertedFConfig, PatchConfig, SlotConfig};
 
 /// The label of the port that S11 is measured at.
 pub(crate) const PORT: &str = "port1";
-/// The label of the source, if the port has none of its own.
-pub(crate) const SOURCE: &str = "port1_norton";
+/// The label of the port with the source, if S11 is measured further along.
+pub(crate) const SOURCE: &str = "source";
 /// The label of the box that records the far field.
 pub(crate) const FAR_FIELD_BOX: &str = "huygens_box";
 
@@ -40,7 +41,7 @@ impl From<SlotConfig> for AntennaConfig {
 impl AntennaConfig {
     /// The antenna in metres. [`AntennaSimulation`](crate::AntennaSimulation) finds what it needs by these labels:
     /// - The port that S11 is measured at: `"port1"`. It is a lumped port with its own source, or a plane on a line
-    /// - The source, for a plane on a line: `"port1_norton"`
+    /// - The lumped port with the source, for a plane on a line: `"source"`
     /// - The far-field box: `"huygens_box"`
     pub fn build(&self) -> Result<ContinuousScene, String> {
         match self {
@@ -139,6 +140,15 @@ impl AntennaConfig {
         }
     }
 
+    /// See [`PatchConfig::copper_roughness_m`].
+    pub fn copper_roughness_m(&self) -> Option<f64> {
+        match self {
+            Self::Patch(config) => config.copper_roughness_m,
+            Self::InvertedF(config) => config.copper_roughness_m,
+            Self::Slot(config) => config.copper_roughness_m,
+        }
+    }
+
     /// The simulated time that a run covers.
     pub fn run_duration_s(&self) -> f64 {
         match self {
@@ -164,6 +174,30 @@ pub(crate) fn all_positive(values: &[(&str, f64)]) -> Result<(), String> {
         Some((name, v)) => Err(format!("{name} must be more than 0 (it is {v})")),
         None => Ok(()),
     }
+}
+
+/// Whether the board can be of a material like this.
+pub(crate) fn valid_board(epsilon_r: f64, loss_tangent: f64) -> Result<(), String> {
+    if !epsilon_r.is_finite() || epsilon_r < 1.0 {
+        return Err("The permittivity must be 1 or more".to_owned());
+    }
+    if !loss_tangent.is_finite() || loss_tangent < 0.0 {
+        return Err("The loss tangent must not be negative".to_owned());
+    }
+    let max = max_loss_tangent(epsilon_r);
+    if loss_tangent > max {
+        return Err(format!("No material with this permittivity has a loss tangent above {max:.3}"));
+    }
+    Ok(())
+}
+
+/// The surface of copper with this roughness, if it has a loss.
+pub(crate) fn copper_surface(roughness_m: Option<f64>) -> Result<Option<CopperSurface>, String> {
+    let Some(roughness_m) = roughness_m else { return Ok(None) };
+    if !(0.0..=CopperSurface::MAX_ROUGHNESS_M).contains(&roughness_m) {
+        return Err(format!("The roughness of the copper must be 0 to {:.0} µm", 1e6 * CopperSurface::MAX_ROUGHNESS_M));
+    }
+    Ok(Some(CopperSurface { conductivity_s_m: f64::from(COPPER_SIGMA), roughness_m }))
 }
 
 /// `count` frequencies from `lowest` to `highest`.
