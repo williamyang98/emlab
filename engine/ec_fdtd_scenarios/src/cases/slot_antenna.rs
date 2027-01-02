@@ -2,7 +2,7 @@
 //! dipole, so there are formulas for it. The antenna is that of [`antenna_3d`], whose slots on a board are checked in its
 //! own tests.
 
-use antenna_3d::{AntennaRun, AntennaSimulation, CUT_HALF_SAMPLES, SlotConfig};
+use antenna_3d::{AntennaDesign as _, AntennaRun, AntennaSimulation, CUT_HALF_SAMPLES, SlotConfig};
 use ec_fdtd_3d::{PulsedRun as _, Simulation};
 use gpu_common::GpuStream;
 
@@ -94,7 +94,7 @@ impl ScenarioFamily for SlotAntenna {
     }
 
     fn build(spec: &SlotConfig, stream: GpuStream) -> Result<(Simulation, AntennaRun), String> {
-        let (antenna, ..) = AntennaSimulation::from_config(stream, spec.clone())?;
+        let (antenna, ..) = AntennaSimulation::from_config(stream, spec)?;
         Ok(antenna.into_parts())
     }
 
@@ -202,7 +202,7 @@ impl ScenarioFamily for SlotAntenna {
     }
 
     fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
-        cx.run.far_field().map(|far| far.polar_plot(cx.run.config.plane_names())).into_iter().collect()
+        cx.run.far_field().map(|far| far.polar_plot(cx.spec.plane_names())).into_iter().collect()
     }
 
     fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {

@@ -1,6 +1,6 @@
 //! The 3D run of every antenna but the array. That of an array is in [`crate::array`].
 
-use antenna_3d::{AntennaConfig, AntennaResults, AntennaRun, AntennaSimulation};
+use antenna_3d::{AntennaConfig, AntennaDesign as _, AntennaResults, AntennaRun, AntennaSimulation};
 use design_runs::Solver3d;
 use gpu_common::GpuContext;
 use pcb_stackup::LengthUnit;
@@ -36,19 +36,15 @@ impl Solver3d for Antenna3d {
 
     fn bake(ctx: &GpuContext, design: &AntennaConfig) -> Result<PulsedBake<AntennaRun>, String> {
         let stream = ctx.stream(Some("antenna_page"));
-        let (simulation, scene, discrete, report) = AntennaSimulation::from_config(stream, design.clone())?;
+        let (simulation, scene, discrete, report) = AntennaSimulation::from_config(stream, design)?;
         let (sim, run) = simulation.into_parts();
         Ok(PulsedBake {
             title: format!("3D {}", name(design)),
-            z_slice: run.substrate_z_mid,
+            z_slice: run.source_z,
             sim,
             run,
             geometry: SceneGeometry { scene, discrete, report },
         })
-    }
-
-    fn design_of(run: &AntennaRun) -> &AntennaConfig {
-        &run.config
     }
 
     fn validate(design: &AntennaConfig) -> Result<(), String> {
@@ -71,8 +67,8 @@ impl Solver3d for Antenna3d {
         single_changes(from, to, unit)
     }
 
-    fn radiation_pattern(run: &AntennaRun, results: &AntennaResults) -> Option<RadiationPattern3D> {
-        Some(results.far_field.as_ref()?.pattern_3d(name(&run.config), run.far_field_box().center_cells()))
+    fn radiation_pattern(run: &AntennaRun, design: &AntennaConfig, results: &AntennaResults) -> Option<RadiationPattern3D> {
+        Some(results.far_field.as_ref()?.pattern_3d(name(design), run.far_field_box().center_cells()))
     }
 
     fn checks_ui(ui: &mut egui::Ui, run: &AntennaRun, _design: &AntennaConfig, results: &AntennaResults) {

@@ -13,10 +13,14 @@
 //!
 //! The arm can also be folded, which takes less of the board: see [`MeanderedArm`].
 
-use ec_fdtd_3d::{Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, Material, MeshReport, Mesher, Shape};
+use ec_fdtd_3d::{Aabb, ContinuousScene, FarFieldRegion, Material, Mesher, Shape};
 use gpu_common::primitives::Axis3D;
 
-use crate::config::{FAR_FIELD_BOX, PORT, all_positive, copper_surface, evenly_spaced, valid_board};
+use super::evenly_spaced;
+use crate::{
+    AntennaDesign, AntennaRunSettings, FAR_FIELD_LABEL, PORT_LABEL,
+    checks::{all_positive, copper_surface, valid_board},
+};
 
 const MM: f64 = 1e-3;
 
@@ -496,7 +500,27 @@ impl InvertedFConfig {
         ]
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    /// The length that sets the resonance. An arm with folds gets longer by deeper ones.
+    pub(crate) fn length_mut(&mut self) -> Option<&mut f64> {
+        match &mut self.shape {
+            InvertedFShape::Straight(arm) => Some(&mut arm.arm_length_m),
+            InvertedFShape::Meandered(arm) => Some(&mut arm.fold_depth_m),
+            InvertedFShape::TiSwru120 => None,
+        }
+    }
+
+    pub(crate) fn growth_per_m(&self) -> Option<f64> {
+        match &self.shape {
+            InvertedFShape::Straight(arm) => Some(1.0 / arm.arm_length_m),
+            // A fold that is deeper is longer on the way down and on the way up
+            InvertedFShape::Meandered(arm) => Some(2.0 * arm.folds as f64 / self.shape.arm_length_m()),
+            InvertedFShape::TiSwru120 => None,
+        }
+    }
+}
+
+impl AntennaDesign for InvertedFConfig {
+    fn validate(&self) -> Result<(), String> {
         all_positive(&[
             ("The target frequency", self.target_hz),
             ("The thickness of the board", self.board_thickness_m),
@@ -529,8 +553,8 @@ impl InvertedFConfig {
     /// below the board at `z = 0` and one on top, connected along their edge near the antenna. A port between the feed
     /// and the ground below drives the antenna, 1 mm into the ground.
     ///
-    /// Its labels are in [`AntennaConfig::build`](crate::AntennaConfig::build).
-    pub fn build(&self) -> Result<ContinuousScene, String> {
+    /// Its labels are in [`AntennaDesign::build`].
+    fn build(&self) -> Result<ContinuousScene, String> {
         gpu_common::profile_scope!("InvertedFConfig::build");
         self.validate()?;
         let (width, edge, h) = (self.board_width_m, self.ground_length_m, self.board_thickness_m);
@@ -566,15 +590,15 @@ impl InvertedFConfig {
         let (left, right) = on_board(self.shape.feed_m());
         let at = edge - OVERLAP_M;
         let port = scene.add_port(Aabb::cuboid([left, at, 0.0], [right, at, h]), Axis3D::Z, self.z_ref_ohms);
-        scene.label(port, PORT);
+        scene.label(port, PORT_LABEL);
         let far_field = scene.add_far_field(FarFieldRegion::Inset(self.ntff_pml_margin), self.far_field_freqs_hz());
-        scene.label(far_field, FAR_FIELD_BOX);
+        scene.label(far_field, FAR_FIELD_LABEL);
         Ok(scene)
     }
 
     /// Cells of `resolution_m` or less on the board, and air around it that is at least a quarter wavelength deep at the
     /// lowest far-field frequency. The edges of the copper get cells by the thirds rule (@pitfall(PIT-007)).
-    pub fn mesher(&self) -> Mesher {
+    fn mesher(&self) -> Mesher {
         Mesher::new(self.f_max_hz)
             .min_frequency(self.far_field_freqs_hz()[0])
             .resolution(self.resolution_m)
@@ -585,11 +609,17 @@ impl InvertedFConfig {
             .thirds_edge(self.edge_cell_m)
     }
 
-    /// [`Self::build`], meshed by [`Self::mesher`].
-    pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
-        gpu_common::profile_scope!("InvertedFConfig::mesh");
-        let scene = self.build()?;
-        let (discrete, report) = self.mesher().mesh(&scene)?;
-        Ok((scene, discrete, report))
+    fn run_settings(&self) -> AntennaRunSettings {
+        AntennaRunSettings {
+            f_max_hz: self.f_max_hz,
+            run_duration_s: self.run_duration_s,
+            band_hz: self.band_hz(),
+            resonance_range_hz: self.band_hz(),
+            expected_resonance_hz: self.target_hz,
+        }
+    }
+
+    fn plane_names(&self) -> [&'static str; 2] {
+        ["Along the arm (XZ, φ=0°/180°)", "Along the board (YZ, φ=90°/270°)"]
     }
 }

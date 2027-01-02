@@ -124,6 +124,11 @@ Keep them apart, so that measuring also accepts a scene that the caller has chan
 the config and by the names of the ports, nets and probes in the scene. Those names are part of the
 design's public interface.
 
+Structures that look different but are measured alike are several designs with one way to measure, in one crate.
+In `antenna_3d`, a patch, an inverted-F and a slot each have a config and draw their own scene, and know nothing about each
+other. Running and measuring take a scene and a few settings, such as the band, and don't know which antenna it is.
+So a script can measure an antenna that the crate has never heard of.
+
 Measuring a changed scene has a limit to document: results that use the config, such as the
 length of a trace, are wrong if the scene no longer agrees with it. Nothing can detect this.
 

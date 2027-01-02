@@ -1,6 +1,6 @@
 //! The Calculator: the antenna with its sizes, and what 3D gave for it.
 
-use antenna_3d::{AntennaConfig, AntennaResults, InvertedFShape, SlotFeed};
+use antenna_3d::{AntennaConfig, AntennaDesign as _, AntennaResults, InvertedFShape, SlotFeed};
 use design_runs::{Fit, RUN_3D};
 use egui::{DragValue, Ui};
 use pcb_stackup::LengthUnit;

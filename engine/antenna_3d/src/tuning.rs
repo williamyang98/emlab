@@ -6,7 +6,7 @@
 use gpu_common::GpuContext;
 use rf_math::{Monotonicity, ParamSearch, SearchDesign, SearchSpec};
 
-use crate::{AntennaConfig, AntennaResults, InvertedFConfig, InvertedFShape, simulate_antenna};
+use crate::{AntennaConfig, AntennaDesign as _, AntennaResults, simulate_antenna};
 
 /// How far the resonance may end up from the target, as a part of it.
 const TOLERANCE: f64 = 0.004;
@@ -32,23 +32,6 @@ pub enum AntennaTarget {
 pub type AntennaTuning = ParamSearch<AntennaConfig>;
 
 impl AntennaConfig {
-    /// The length that sets the resonance. `None` if it can't be changed, as for a published antenna.
-    pub fn length_m(&self) -> Option<f64> {
-        self.clone().length_mut().copied()
-    }
-
-    fn length_mut(&mut self) -> Option<&mut f64> {
-        match self {
-            Self::Patch(config) => Some(&mut config.patch_length_m),
-            Self::InvertedF(config) => match &mut config.shape {
-                InvertedFShape::Straight(arm) => Some(&mut arm.arm_length_m),
-                InvertedFShape::Meandered(arm) => Some(&mut arm.fold_depth_m),
-                InvertedFShape::TiSwru120 => None,
-            },
-            Self::Slot(config) => Some(&mut config.slot_length_m),
-        }
-    }
-
     /// A search for the length at which the antenna resonates at [`Self::target_hz`]. All other sizes stay. Its first run is
     /// of the antenna as it is, except that the highest frequency of a patch is raised if the target needs it.
     pub fn tuning(&self) -> Result<AntennaTuning, String> {
@@ -57,18 +40,11 @@ impl AntennaConfig {
         if let Self::Patch(patch) = &mut base {
             patch.make_room_for_target();
         }
-        let length_m = self.length_m().ok_or("The sizes of this antenna are given, so there is none to change")?;
+        let growth_per_m = self.growth_per_m().ok_or("The sizes of this antenna are given, so there is none to change")?;
         let target_hz = self.target_hz();
         let spec =
             SearchSpec::new(&base, AntennaParam::Length, AntennaTarget::Resonance, target_hz, TOLERANCE * target_hz);
-        // A fold that is deeper is longer on the way down and on the way up
-        let grows_by = match &self {
-            Self::InvertedF(InvertedFConfig { shape: shape @ InvertedFShape::Meandered(arm), .. }) => {
-                2.0 * arm.folds as f64 / shape.arm_length_m()
-            }
-            _ => 1.0 / length_m,
-        };
-        ParamSearch::from_base(&base, spec, -FALLS_AS_POWER * target_hz * grows_by)
+        ParamSearch::from_base(&base, spec, -FALLS_AS_POWER * target_hz * growth_per_m)
     }
 
     fn with_length(&self, length_m: f64) -> Self {
@@ -140,7 +116,7 @@ impl SearchDesign for AntennaConfig {
 pub async fn tune_antenna(ctx: &GpuContext, config: impl Into<AntennaConfig>) -> Result<AntennaTuning, String> {
     let mut tuning = config.into().tuning()?;
     while let Some(next) = tuning.next_config() {
-        let results = simulate_antenna(ctx, next.clone()).await?;
+        let results = simulate_antenna(ctx, &next).await?;
         tuning.record(next, results)?;
     }
     Ok(tuning)

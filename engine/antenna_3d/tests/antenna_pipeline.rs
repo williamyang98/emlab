@@ -4,7 +4,7 @@
 //! needs several runs is checked here.
 
 use antenna_3d::{
-    AntennaConfig, AntennaParam, AntennaResults, AntennaSimulation, AntennaTuning, InvertedFConfig, InvertedFShape, MAX_FOLDS, MeanderedArm, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip,
+    AntennaConfig, AntennaDesign, AntennaParam, AntennaResults, AntennaSimulation, AntennaTuning, InvertedFConfig, InvertedFShape, MAX_FOLDS, MeanderedArm, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip,
     StraightArm,
     simulate_antenna, tune_antenna,
 };
@@ -238,13 +238,13 @@ fn assert_same(a: &AntennaResults, b: &AntennaResults) {
 async fn gpu_the_steps_by_hand_give_what_the_shortcut_gives_also_after_a_reset() {
     let ctx = get_test_context().await;
     for config in small() {
-        let shortcut = simulate_antenna(&ctx, config.clone()).await.unwrap();
+        let shortcut = simulate_antenna(&ctx, &config).await.unwrap();
         assert!(shortcut.complete && shortcut.resonance().is_some());
         assert!(shortcut.far_field.as_ref().unwrap().radiated_power() > 0.0);
 
         let scene = config.build().unwrap();
         let (discrete, report) = config.mesher().mesh(&scene).unwrap();
-        let antenna = AntennaSimulation::from_meshed(ctx.stream(None), config, &scene, discrete, &report).unwrap();
+        let antenna = AntennaSimulation::from_meshed(ctx.stream(None), config.run_settings(), &scene, discrete, &report).unwrap();
         let (mut sim, run) = antenna.into_parts();
         let at_start = run.results(0);
         assert!(!at_start.complete && at_start.freqs_hz.is_empty() && at_start.resonance().is_none());
@@ -272,7 +272,7 @@ async fn gpu_a_run_says_if_it_was_too_short() {
         InvertedFConfig { run_duration_s: 1.5e-9, ..inverted_f }.into(),
         SlotConfig { run_duration_s: 1.5e-9, ..SlotConfig::bluetooth() }.into(),
     ] {
-        let results = simulate_antenna(&ctx, config).await.unwrap();
+        let results = simulate_antenna(&ctx, &config).await.unwrap();
         println!("drift {:?}, {:.3} radiated", results.s11_drift, results.far_field.as_ref().unwrap().efficiency());
         assert_eq!(results.was_long_enough(), Some(false));
     }
@@ -292,7 +292,7 @@ async fn gpu_the_default_runs_are_long_enough() {
     for (config, longer) in [patch.into(), inverted_f.into(), slot.into(), plate.into()].into_iter().zip(longer) {
         let mut bands = Vec::new();
         for config in [config, longer] {
-            let results = simulate_antenna(&ctx, config).await.unwrap();
+            let results = simulate_antenna(&ctx, &config).await.unwrap();
             println!("drift {:?}, {:.3} radiated", results.s11_drift, results.far_field.as_ref().unwrap().efficiency());
             assert_eq!(results.was_long_enough(), Some(true));
             bands.push(results.resonance().unwrap().bandwidth_hz().unwrap());
@@ -306,7 +306,7 @@ async fn gpu_the_default_runs_are_long_enough() {
 async fn gpu_the_default_inverted_f_covers_bluetooth_and_a_longer_arm_resonates_lower() {
     let ctx = get_test_context().await;
     let config = InvertedFConfig::bluetooth();
-    let results = simulate_antenna(&ctx, config.clone()).await.unwrap();
+    let results = simulate_antenna(&ctx, &config).await.unwrap();
     let worst = results.worst_s11_db(2.4e9, 2.4835e9).unwrap();
     println!("{:?}, {worst} dB", results.resonance());
     assert!(worst < -12.0, "{worst} dB");
@@ -314,7 +314,7 @@ async fn gpu_the_default_inverted_f_covers_bluetooth_and_a_longer_arm_resonates_
     let arm = StraightArm::bluetooth();
     let longer = StraightArm { arm_length_m: arm.arm_length_m + 2.0e-3, ..arm };
     let longer = InvertedFConfig { shape: InvertedFShape::Straight(longer), ..config };
-    let longer = simulate_antenna(&ctx, longer).await.unwrap();
+    let longer = simulate_antenna(&ctx, &longer).await.unwrap();
     let moved = longer.resonance().unwrap().freq_hz / results.resonance().unwrap().freq_hz;
     assert!((0.85..0.97).contains(&moved), "{moved}");
 }
@@ -323,7 +323,7 @@ async fn gpu_the_default_inverted_f_covers_bluetooth_and_a_longer_arm_resonates_
 async fn gpu_the_default_meander_covers_bluetooth_and_deeper_folds_resonate_lower() {
     let ctx = get_test_context().await;
     let config = InvertedFConfig::meandered_bluetooth();
-    let results = simulate_antenna(&ctx, config.clone()).await.unwrap();
+    let results = simulate_antenna(&ctx, &config).await.unwrap();
     let worst = results.worst_s11_db(2.4e9, 2.4835e9).unwrap();
     let efficiency = results.far_field.as_ref().unwrap().efficiency();
     println!("{:?}, {worst} dB, {efficiency} radiated, drift {:?}", results.resonance(), results.s11_drift);
@@ -334,7 +334,7 @@ async fn gpu_the_default_meander_covers_bluetooth_and_deeper_folds_resonate_lowe
     let arm = MeanderedArm::bluetooth();
     let deeper = MeanderedArm { fold_depth_m: arm.fold_depth_m + 0.5e-3, ..arm };
     let deeper = InvertedFConfig { shape: InvertedFShape::Meandered(deeper), ..config };
-    let deeper = simulate_antenna(&ctx, deeper).await.unwrap();
+    let deeper = simulate_antenna(&ctx, &deeper).await.unwrap();
     let moved = deeper.resonance().unwrap().freq_hz / results.resonance().unwrap().freq_hz;
     assert!((0.85..0.97).contains(&moved), "{moved}");
 }
@@ -345,7 +345,7 @@ async fn gpu_the_default_meander_covers_bluetooth_and_deeper_folds_resonate_lowe
 async fn gpu_the_default_slot_covers_bluetooth_and_a_longer_one_resonates_lower() {
     let ctx = get_test_context().await;
     let config = SlotConfig::bluetooth();
-    let results = simulate_antenna(&ctx, config.clone()).await.unwrap();
+    let results = simulate_antenna(&ctx, &config).await.unwrap();
     let worst = results.worst_s11_db(2.4e9, 2.4835e9).unwrap();
     let far_field = results.far_field.as_ref().unwrap();
     println!("{:?}, {worst} dB, {} dBi, {} dB", results.resonance(), far_field.peak_dbi(), far_field.front_to_back_db());
@@ -358,7 +358,7 @@ async fn gpu_the_default_slot_covers_bluetooth_and_a_longer_one_resonates_lower(
     assert!((half_full..in_air).contains(&resonance_hz), "{resonance_hz} is not in {half_full}..{in_air}");
 
     let longer = SlotConfig { slot_length_m: 1.1 * config.slot_length_m, ..config };
-    let longer = simulate_antenna(&ctx, longer).await.unwrap();
+    let longer = simulate_antenna(&ctx, &longer).await.unwrap();
     let moved = longer.resonance().unwrap().freq_hz / resonance_hz;
     assert!((0.85..0.97).contains(&moved), "{moved}");
 }
@@ -380,7 +380,7 @@ async fn gpu_the_stub_of_a_slot_adds_the_reactance_of_an_open_line() {
         let slot = SlotConfig { copper_roughness_m: None, ..SlotConfig::bluetooth() };
         let config = with_trace(&slot, SlotMicrostrip { stub_length_m, ..line });
         let from_port = config.slot_center_m()[1] - config.port_center_m()[1];
-        let results = simulate_antenna(&ctx, config).await.unwrap();
+        let results = simulate_antenna(&ctx, &config).await.unwrap();
         seen.push(freqs.map(|f| {
             let z = results.match_at(f).unwrap().1;
             let gamma = (z - z0) / (z + z0) * Complex64::from_polar(1.0, 2.0 * beta(f) * from_port);
@@ -496,7 +496,7 @@ async fn gpu_without_losses_all_power_is_radiated() {
     let slot = SlotConfig { copper_roughness_m: perfect, resolution_m: 1.2e-3, ..SlotConfig::bluetooth() };
     let slot = with_trace(&slot, SlotMicrostrip { loss_tangent: 0.0, ..SlotMicrostrip::bluetooth() });
     for config in [AntennaConfig::from(patch), inverted_f.into(), slot.into(), SlotConfig::bare_plate_10ghz().into()] {
-        let far_field = simulate_antenna(&ctx, config).await.unwrap().far_field.unwrap();
+        let far_field = simulate_antenna(&ctx, &config).await.unwrap().far_field.unwrap();
         let (directivity, gain, realized) = (far_field.peak_dbi(), far_field.gain_dbi(), far_field.realized_gain_dbi());
         println!("{:.2} %, {directivity:.2} {gain:.2} {realized:.2} dBi", 100.0 * far_field.efficiency());
         assert!((far_field.efficiency() - 1.0).abs() < 0.01);
@@ -520,7 +520,7 @@ async fn gpu_the_losses_of_a_patch_cost_what_its_formula_says() {
     for (loss_tangent, copper_roughness_m, most_off) in [(0.01, None, 0.07), (0.02, None, 0.09), (0.0, Some(0.0), 0.02)] {
         let config = PatchConfig { loss_tangent, copper_roughness_m, ..perfect.clone() };
         let expected = config.estimated_efficiency();
-        let results = simulate_antenna(&ctx, config).await.unwrap();
+        let results = simulate_antenna(&ctx, &config).await.unwrap();
         let efficiency = results.far_field.unwrap().efficiency();
         println!("tan {loss_tangent}, copper {copper_roughness_m:?}: {efficiency:.3}, by formula {expected:.3}");
         // The feed loses some too, which the formula leaves out

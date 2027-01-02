@@ -40,10 +40,6 @@ impl Solver3d for SolverFdtd {
         })
     }
 
-    fn design_of(run: &TransmissionLineProbeSet) -> &Line3d {
-        &run.config
-    }
-
     fn validate(design: &Line3d) -> Result<(), String> {
         design.validate()
     }

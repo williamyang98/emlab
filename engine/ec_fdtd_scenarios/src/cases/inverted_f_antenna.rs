@@ -2,7 +2,7 @@
 //! of [`antenna_3d`]. Where the numbers are from, and what we had to assume, is in `data/measured/ti_inverted_f` and
 //! `data/measured/ti_meandered_inverted_f`.
 
-use antenna_3d::{AntennaRun, AntennaSimulation, InvertedFConfig, InvertedFShape};
+use antenna_3d::{AntennaDesign as _, AntennaRun, AntennaSimulation, InvertedFConfig, InvertedFShape};
 use ec_fdtd_3d::{PulsedRun as _, Simulation};
 use gpu_common::GpuStream;
 use serde::Deserialize;
@@ -117,7 +117,7 @@ impl ScenarioFamily for InvertedFAntenna {
     }
 
     fn build(spec: &InvertedFConfig, stream: GpuStream) -> Result<(Simulation, AntennaRun), String> {
-        let (antenna, ..) = AntennaSimulation::from_config(stream, spec.clone())?;
+        let (antenna, ..) = AntennaSimulation::from_config(stream, spec)?;
         Ok(antenna.into_parts())
     }
 
@@ -206,7 +206,7 @@ impl ScenarioFamily for InvertedFAntenna {
     }
 
     fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
-        cx.run.far_field().map(|far| far.polar_plot(cx.run.config.plane_names())).into_iter().collect()
+        cx.run.far_field().map(|far| far.polar_plot(cx.spec.plane_names())).into_iter().collect()
     }
 
     fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {

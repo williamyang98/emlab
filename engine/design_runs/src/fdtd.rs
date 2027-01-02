@@ -32,8 +32,6 @@ pub trait Solver3d: 'static {
     /// The simulation of `design` at step 0, with what the workbench shows of it.
     fn bake(ctx: &GpuContext, design: &Self::Design) -> Result<PulsedBake<Self::Run>, String>;
 
-    fn design_of(run: &Self::Run) -> &Self::Design;
-
     fn validate(design: &Self::Design) -> Result<(), String>;
 
     /// Whether both have the same results, as they only differ in what 3D doesn't use.
@@ -50,8 +48,8 @@ pub trait Solver3d: 'static {
     /// What was changed from `from` to `to`, such as "W 0.30 → 0.34 mm".
     fn changes(from: &Self::Design, to: &Self::Design, unit: LengthUnit) -> Vec<String>;
 
-    /// Where the structure radiates to, for the 3D scene. `None` if that isn't known, or not yet.
-    fn radiation_pattern(_run: &Self::Run, _results: &Self::Results) -> Option<RadiationPattern3D> {
+    /// Where the structure radiates to, for the 3D scene. `design` is that of `run`. `None` if that isn't known, or not yet.
+    fn radiation_pattern(_run: &Self::Run, _design: &Self::Design, _results: &Self::Results) -> Option<RadiationPattern3D> {
         None
     }
 
@@ -94,6 +92,8 @@ enum JobRun<R> {
 
 pub struct FdtdDriver<S: Solver3d> {
     live: PulsedDriver<S::Run>,
+    /// What the live run is of.
+    live_design: S::Design,
     /// What Start and Step run. The live run can still be of another design.
     design: S::Design,
     unit: LengthUnit,
@@ -115,6 +115,7 @@ impl<S: Solver3d> FdtdDriver<S> {
         let baked = S::bake(&ctx, &design)?;
         Ok(Self {
             live: PulsedDriver::new(ctx, baked),
+            live_design: design.clone(),
             design,
             unit: LengthUnit::Mm,
             finished: Vec::new(),
@@ -145,7 +146,7 @@ impl<S: Solver3d> FdtdDriver<S> {
 
     /// The design whose fields the workbench shows.
     pub fn live_design(&self) -> &S::Design {
-        S::design_of(self.live.run())
+        &self.live_design
     }
 
     /// Whether the simulation takes steps. The [status](SimSource::status) of a job is also running between two runs.
@@ -180,6 +181,9 @@ impl<S: Solver3d> FdtdDriver<S> {
         };
         let baked = S::bake(self.live.gpu_context(), config);
         let is_started = self.live.replace(baked, !job.is_paused);
+        if is_started {
+            self.live_design = config.clone();
+        }
         job.label = label;
         job.run = if is_started {
             self.is_live_of_job = true;
@@ -265,7 +269,11 @@ impl<S: Solver3d> FdtdDriver<S> {
         }
         let baked = S::validate(&self.design).and_then(|()| S::bake(self.live.gpu_context(), &self.design));
         self.is_live_of_job = false;
-        self.live.replace(baked, false)
+        let is_loaded = self.live.replace(baked, false);
+        if is_loaded {
+            self.live_design = self.design.clone();
+        }
+        is_loaded
     }
 
     /// Takes the results of a run into those that [`Self::results_of`] finds, as the [latest](Self::latest).
@@ -323,7 +331,7 @@ impl<S: Solver3d> SimSource for FdtdDriver<S> {
     }
 
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
-        S::radiation_pattern(self.live.run(), self.live.results())
+        S::radiation_pattern(self.live.run(), &self.live_design, self.live.results())
     }
 
     /// Starts the design if it was changed, and otherwise carries on. The optimiser is paused and resumed instead.

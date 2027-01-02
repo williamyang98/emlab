@@ -1,6 +1,6 @@
 //! The antenna from above, to scale. It shows the shapes that are simulated, so it can't differ from them.
 
-use antenna_3d::{AntennaConfig, InvertedFShape, SlotConfig, SlotFeed};
+use antenna_3d::{AntennaConfig, AntennaDesign as _, InvertedFShape, SlotConfig, SlotFeed};
 use ec_fdtd_3d::{ContinuousScene, SceneId};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};

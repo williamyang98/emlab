@@ -17,8 +17,7 @@ use gpu_common::{GpuContext, GpuStream};
 use rf_math::{gaussian_pulse_steps, gaussian_pulse_window_s, recommended_gaussian_pulse};
 
 use crate::{
-    AntennaConfig,
-    config::{FAR_FIELD_BOX, PORT, SOURCE},
+    AntennaDesign, AntennaRunSettings, FAR_FIELD_LABEL, PORT_LABEL, SOURCE_LABEL,
     results::{AntennaFarField, AntennaPower, AntennaResults, CUT_HALF_SAMPLES, SPHERE_N_PHI, SPHERE_N_THETA},
 };
 
@@ -37,7 +36,7 @@ enum Port {
 
 /// What drives and measures an antenna, without its [`Simulation`].
 pub struct AntennaRun {
-    pub config: AntennaConfig,
+    pub settings: AntennaRunSettings,
     pub mesh: MeshSummary,
     sources: [SourceHandle; 1],
     /// With a resistor, between two conductors. All power comes from there.
@@ -46,8 +45,8 @@ pub struct AntennaRun {
     far_field_box: NtffProbeHandle,
     /// What the source is given at each step.
     pulse: Vec<f32>,
-    /// The slice halfway up the board.
-    pub substrate_z_mid: usize,
+    /// The layer of cells at the middle of the source, which on a board is halfway up.
+    pub source_z: usize,
     /// What [`PulsedRun::set_far_field`] was given last.
     evaluated: Mutex<Option<AntennaFarField>>,
     /// The step of the last [`PulsedRun::eval_far_field`].
@@ -61,7 +60,7 @@ impl AntennaRun {
 
     /// How long the antenna is driven (s).
     pub fn pulse_duration_s(&self) -> f64 {
-        gaussian_pulse_window_s(self.config.f_max_hz(), PULSE_DROP_DB, PULSE_DELAY_SIGMAS)
+        gaussian_pulse_window_s(self.settings.f_max_hz, PULSE_DROP_DB, PULSE_DELAY_SIGMAS)
     }
 
     /// [`AntennaResults::far_field`], without working out the rest of the results.
@@ -80,7 +79,7 @@ impl AntennaRun {
             Port::Lumped => self.source_port.extract_vi_from_history(),
             Port::OnLine(port) => port.extract_vi_from_history(),
         };
-        AntennaResults::new(&self.config, self.mesh.clone(), complete, voltage_and_current, None)
+        AntennaResults::new(&self.settings, self.source_port.impedance_ohms, self.mesh.clone(), complete, voltage_and_current, None)
     }
 
     /// What goes in at `freq_hz` up to the step that the far field is of.
@@ -94,7 +93,7 @@ impl AntennaRun {
     /// The index of the recorded far-field frequency that is nearest to the resonance.
     fn resonant_far_field(&self, step: usize) -> usize {
         let resonance = self.at_port(step).resonance();
-        let target = resonance.map_or_else(|| self.config.expected_resonance_hz(), |r| r.freq_hz);
+        let target = resonance.map_or(self.settings.expected_resonance_hz, |r| r.freq_hz);
         let freqs = self.far_field_box.spec().freqs_hz.iter().enumerate();
         freqs.min_by(|(_, a), (_, b)| (*a - target).abs().total_cmp(&(*b - target).abs())).map_or(0, |(at, _)| at)
     }
@@ -120,7 +119,7 @@ impl PulsedRun for AntennaRun {
     }
 
     fn total_steps(&self) -> usize {
-        (self.config.run_duration_s() / self.mesh.dt_s).ceil() as usize
+        (self.settings.run_duration_s / self.mesh.dt_s).ceil() as usize
     }
 
     fn results(&self, steps_completed: usize) -> AntennaResults {
@@ -175,38 +174,41 @@ pub struct AntennaSimulation {
 }
 
 impl AntennaSimulation {
-    /// Draws, meshes and bakes `config`. Also gives the scene and its mesh, for those who show them.
+    /// Draws, meshes and bakes `design`. Also gives the scene and its mesh, for those who show them.
     pub fn from_config(
         stream: GpuStream,
-        config: impl Into<AntennaConfig>,
+        design: &impl AntennaDesign,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
         gpu_common::profile_scope!("AntennaSimulation::from_config");
-        let config = config.into();
-        let (scene, discrete, report) = config.mesh()?;
-        let simulation = Self::from_meshed(stream, config, &scene, discrete.clone(), &report)?;
+        let (scene, discrete, report) = design.mesh()?;
+        let simulation = Self::from_meshed(stream, design.run_settings(), &scene, discrete.clone(), &report)?;
         Ok((simulation, scene, discrete, report))
     }
 
-    /// Bakes a scene that is already meshed. It finds the source, the port and the far-field box by the labels that
-    /// [`AntennaConfig::build`] gives them, so the caller can change the rest of the scene. The band and the expected
-    /// resonance stay those of `config`.
+    /// Bakes a scene that is already meshed: that of a design, one that was changed since, or any other. It finds the
+    /// source, the port and the far-field box by the labels in [`AntennaDesign::build`].
     pub fn from_meshed(
         stream: GpuStream,
-        config: impl Into<AntennaConfig>,
+        settings: AntennaRunSettings,
         scene: &ContinuousScene,
         discrete: DiscreteScene,
         report: &MeshReport,
     ) -> Result<Self, String> {
         gpu_common::profile_scope!("AntennaSimulation::from_meshed");
-        let config = config.into();
-        let far_field_box = scene.find_far_field(FAR_FIELD_BOX)?;
-        let substrate_z_mid = report.grid.cell_at(config.port_center_m().into())?.z;
+        settings.validate()?;
+        let far_field_box = scene.find_far_field(FAR_FIELD_LABEL)?;
+        let (source_port, line_port) = match scene.find_port(PORT_LABEL) {
+            Ok(port) => (port, None),
+            Err(_) => {
+                let port = scene.find_line_port(PORT_LABEL)?;
+                (scene.find_port(SOURCE_LABEL)?, Some(port))
+            }
+        };
+        let source_z = report.grid.cell_at(scene.bounds_of(source_port).ok_or("the source has no place")?.center())?.z;
         let sim = discrete.bake_simulation(stream).map_err(|e| e.to_string())?;
-        let (source_port, port) = if let Ok(port) = scene.find_port(PORT) {
-            (port, Port::Lumped)
-        } else {
-            let port = sim.line_port(scene.find_line_port(PORT)?).cloned().ok_or("the port was not baked")?;
-            (scene.find_port(SOURCE)?, Port::OnLine(port))
+        let port = match line_port {
+            None => Port::Lumped,
+            Some(port) => Port::OnLine(sim.line_port(port).cloned().ok_or("the port was not baked")?),
         };
         let source_port = sim.port(source_port).cloned().ok_or("the source was not baked")?;
         let peak = source_port.source_value(1.0);
@@ -215,12 +217,12 @@ impl AntennaSimulation {
             source_port,
             port,
             far_field_box: sim.far_field(far_field_box).cloned().ok_or("the far-field box was not baked")?,
-            pulse: differentiated_pulse(sim.dt(), config.f_max_hz()).into_iter().map(|v| peak * v).collect(),
-            substrate_z_mid,
+            pulse: differentiated_pulse(sim.dt(), settings.f_max_hz).into_iter().map(|v| peak * v).collect(),
+            source_z,
             mesh: report.summary(sim.dt()),
             evaluated: Mutex::new(None),
             evaluated_step: AtomicUsize::new(0),
-            config,
+            settings,
         };
         Ok(Self { sim, run })
     }
@@ -248,11 +250,8 @@ impl AntennaSimulation {
     }
 }
 
-/// From a config to its results in one call.
-pub async fn simulate_antenna(
-    ctx: &GpuContext,
-    config: impl Into<AntennaConfig>,
-) -> Result<AntennaResults, String> {
-    let (mut antenna, ..) = AntennaSimulation::from_config(ctx.stream(Some("antenna_3d")), config)?;
+/// From a design to its results in one call.
+pub async fn simulate_antenna(ctx: &GpuContext, design: &impl AntennaDesign) -> Result<AntennaResults, String> {
+    let (mut antenna, ..) = AntennaSimulation::from_config(ctx.stream(Some("antenna_3d")), design)?;
     antenna.run_to_completion().await
 }

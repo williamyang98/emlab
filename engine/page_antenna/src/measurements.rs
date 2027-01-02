@@ -1,6 +1,6 @@
 //! The Measurements tab: every plot of the results.
 
-use antenna_3d::{AntennaConfig, AntennaResults};
+use antenna_3d::{AntennaConfig, AntennaDesign as _, AntennaResults};
 use design_runs::Fit;
 use phased_array_3d::ArrayTaper;
 use visualiser_ui::{

@@ -3,21 +3,10 @@
 use ec_fdtd_3d::FarFieldResult;
 use sim_report::{PolarPlotData, PolarPlotSeries, RadiationPattern3D};
 
-use crate::{AntennaConfig, AntennaFarField, SPHERE_N_PHI, SPHERE_N_THETA};
-
-impl AntennaConfig {
-    /// What the XZ and the YZ plane are for this antenna.
-    pub fn plane_names(&self) -> [&'static str; 2] {
-        match self {
-            Self::Patch(_) => ["E-Plane (XZ, φ=0°/180°)", "H-Plane (YZ, φ=90°/270°)"],
-            Self::InvertedF(_) => ["Along the arm (XZ, φ=0°/180°)", "Along the board (YZ, φ=90°/270°)"],
-            Self::Slot(_) => ["Along the slot, H-Plane (XZ, φ=0°/180°)", "Across the slot, E-Plane (YZ, φ=90°/270°)"],
-        }
-    }
-}
+use crate::{AntennaFarField, SPHERE_N_PHI, SPHERE_N_THETA};
 
 impl AntennaFarField {
-    /// The XZ and the YZ plane, called `names`.
+    /// The XZ and the YZ plane, called `names`, such as by [`AntennaDesign::plane_names`](crate::AntennaDesign::plane_names).
     pub fn polar_plot(&self, names: [&str; 2]) -> PolarPlotData {
         let to_polar = |cut: &FarFieldResult| -> Vec<[f64; 2]> {
             let step = 360.0 / ((cut.directivity_dbi.len() - 1) as f64);

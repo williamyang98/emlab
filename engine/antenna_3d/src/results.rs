@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use ec_fdtd_3d::{FarFieldResult, MeshSummary};
 use rf_math::{Complex64, compute_port_spectrum};
 
-use crate::AntennaConfig;
+use crate::AntennaRunSettings;
 
 /// Directions in each half of a cut, from straight up to straight down.
 pub const CUT_HALF_SAMPLES: usize = 181;
@@ -46,24 +46,26 @@ impl Resonance {
 #[derive(Clone, Debug)]
 pub struct AntennaResults {
     pub mesh: MeshSummary,
-    /// Whether the run has covered [`AntennaConfig::run_duration_s`]. Before that, the curves still change.
+    /// Whether the run has covered [`AntennaRunSettings::run_duration_s`]. Before that, the curves still change.
     pub complete: bool,
     /// The voltage and the current into the antenna at its port, a sample for each step of [`MeshSummary::dt_s`].
     pub port_voltage_v: Vec<f64>,
     pub port_current_a: Vec<f64>,
-    /// The frequencies of [`Self::s11`] and [`Self::z_in_ohms`], in [`AntennaConfig::band_hz`]. Empty at the start of a run.
+    /// The frequencies of [`Self::s11`] and [`Self::z_in_ohms`], in [`AntennaRunSettings::band_hz`]. Empty at the start of a run.
     pub freqs_hz: Vec<f64>,
     /// At the port. For a patch that is halfway along its feed, for an inverted-F where the feed meets the ground,
     /// and for a slot halfway along the trace that leads to it, or in its middle if it has none.
     pub s11: Vec<Complex64>,
     /// At the port too. The rest of the trace turns it, unless the antenna is matched.
     pub z_in_ohms: Vec<Complex64>,
+    /// What S11 is relative to: the resistance of the source.
+    pub z_ref_ohms: f64,
     /// How much S11 still changed in the last 15 % of the run: the largest difference at any frequency, where 1 is all of
     /// the wave. `None` until the run is complete.
     pub s11_drift: Option<f64>,
     /// At the recorded frequency nearest to the resonance. `None` until it has been evaluated at the end of a run.
     pub far_field: Option<AntennaFarField>,
-    /// See [`AntennaConfig::resonance_range_hz`].
+    /// See [`AntennaRunSettings::resonance_range_hz`].
     pub resonance_range_hz: (f64, f64),
 }
 
@@ -73,13 +75,14 @@ impl AntennaResults {
 
     /// The results from the samples of the port.
     pub(crate) fn new(
-        config: &AntennaConfig,
+        settings: &AntennaRunSettings,
+        z_ref_ohms: f64,
         mesh: MeshSummary,
         complete: bool,
         (port_voltage_v, port_current_a): (Vec<f64>, Vec<f64>),
         far_field: Option<AntennaFarField>,
     ) -> Self {
-        let (freqs_hz, s11, z_in_ohms) = match_at_port(config, mesh.dt_s, &port_voltage_v, &port_current_a);
+        let (freqs_hz, s11, z_in_ohms) = match_at_port(settings, z_ref_ohms, mesh.dt_s, &port_voltage_v, &port_current_a);
         let s11_drift = complete.then(|| {
             let kept = ((1.0 - DRIFT_PART) * port_voltage_v.len() as f64) as usize;
             // As long as the whole, so that the frequencies are the same
@@ -87,7 +90,7 @@ impl AntennaResults {
                 samples.iter().enumerate().map(|(i, v)| if i < kept { *v } else { 0.0 }).collect::<Vec<_>>()
             };
             let (voltage, current) = (without_end(&port_voltage_v), without_end(&port_current_a));
-            let (_, before, _) = match_at_port(config, mesh.dt_s, &voltage, &current);
+            let (_, before, _) = match_at_port(settings, z_ref_ohms, mesh.dt_s, &voltage, &current);
             s11.iter().zip(&before).map(|(a, b)| (a - b).norm()).fold(0.0, f64::max)
         });
         Self {
@@ -98,19 +101,20 @@ impl AntennaResults {
             freqs_hz,
             s11,
             z_in_ohms,
+            z_ref_ohms,
             s11_drift,
             far_field,
-            resonance_range_hz: config.resonance_range_hz(),
+            resonance_range_hz: settings.resonance_range_hz,
         }
     }
 
     /// Whether the antenna had died down at the end of the run. If not, it resonates more sharply than the results say, and
-    /// [`AntennaConfig::run_duration_s`] should be longer. `None` until the run is complete.
+    /// [`AntennaRunSettings::run_duration_s`] should be longer. `None` until the run is complete.
     pub fn was_long_enough(&self) -> Option<bool> {
         self.s11_drift.map(|drift| drift <= Self::MAX_DRIFT)
     }
 
-    /// S11 in dB and the impedance at `freq_hz`. `None` if that isn't in [`AntennaConfig::band_hz`].
+    /// S11 in dB and the impedance at `freq_hz`. `None` if that isn't in [`AntennaRunSettings::band_hz`].
     pub fn match_at(&self, freq_hz: f64) -> Option<(f64, Complex64)> {
         let s11_db = self.worst_s11_db(freq_hz, freq_hz)?;
         let part = |of: fn(&Complex64) -> f64| {
@@ -138,7 +142,7 @@ impl AntennaResults {
     }
 
     /// The highest S11 between two frequencies (dB), which says if an antenna covers a band. `None` if they aren't both
-    /// in [`AntennaConfig::band_hz`].
+    /// in [`AntennaRunSettings::band_hz`].
     pub fn worst_s11_db(&self, lowest_hz: f64, highest_hz: f64) -> Option<f64> {
         worst_between(&self.freqs_hz, &self.s11_db(), lowest_hz, highest_hz)
     }
@@ -189,9 +193,10 @@ fn interpolated(freqs_hz: &[f64], values: &[f64], freq_hz: f64) -> f64 {
     values[next - 1] + part * (values[next] - values[next - 1])
 }
 
-/// The frequencies in the band of `config`, with S11 and the impedance there.
+/// The frequencies in the band of `settings`, with S11 and the impedance there.
 fn match_at_port(
-    config: &AntennaConfig,
+    settings: &AntennaRunSettings,
+    z_ref: f64,
     dt: f64,
     v_t: &[f64],
     i_t: &[f64],
@@ -204,13 +209,12 @@ fn match_at_port(
     // length gets coarser as the mesh gets finer and can step over the resonance. A live
     // page re-reads this as samples arrive, so thin the record to 8 samples per period at
     // `f_max` first, far above anything in the pulse, to keep the FFT short.
-    let stride = ((1.0 / (8.0 * config.f_max_hz() * dt)) as usize).max(1);
+    let stride = ((1.0 / (8.0 * settings.f_max_hz * dt)) as usize).max(1);
     let thin = |x: &[f64]| x.iter().copied().step_by(stride).collect::<Vec<f64>>();
-    let min_nfft = (1.0 / (stride as f64 * dt * S11_BIN * config.expected_resonance_hz())).ceil() as usize;
+    let min_nfft = (1.0 / (stride as f64 * dt * S11_BIN * settings.expected_resonance_hz)).ceil() as usize;
     let (all_freqs, v_f, i_f) = compute_port_spectrum(&thin(v_t), &thin(i_t), dt, stride, min_nfft);
 
-    let (lowest, highest) = config.band_hz();
-    let z_ref = config.z_ref_ohms();
+    let (lowest, highest) = settings.band_hz;
     for ((f, v), i) in all_freqs.into_iter().zip(v_f).zip(i_f) {
         if f < lowest || f > highest {
             continue;
@@ -335,7 +339,7 @@ fn beamwidth_deg(theta_rad: &[f64], dbi: &[f64]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PatchConfig;
+    use crate::{AntennaDesign as _, PatchConfig};
 
     #[test]
     fn a_band_is_as_good_as_its_worst_frequency() {
@@ -378,19 +382,19 @@ mod tests {
     /// The port sees 100 Ω at all frequencies, so a third of the wave comes back from it.
     #[test]
     fn a_resistor_at_the_port_reflects_what_it_should() {
-        let config = AntennaConfig::from(PatchConfig::rogers_10ghz());
+        let settings = PatchConfig::rogers_10ghz().run_settings();
         let dt = 0.2e-12;
-        let i_t = rf_math::recommended_gaussian_pulse(dt, config.f_max_hz(), 4000, 1.0, 15.0, 5.0);
+        let i_t = rf_math::recommended_gaussian_pulse(dt, settings.f_max_hz, 4000, 1.0, 15.0, 5.0);
         // The voltage is half a step ahead of the current, which the spectrum corrects
         let i_t: Vec<f64> = i_t.into_iter().map(f64::from).collect();
         let v_t: Vec<f64> = i_t.iter().map(|i| 100.0 * i).collect();
-        let (freqs, s11, z_in) = match_at_port(&config, dt, &v_t, &i_t);
-        let (lowest, highest) = config.band_hz();
+        let (freqs, s11, z_in) = match_at_port(&settings, 50.0, dt, &v_t, &i_t);
+        let (lowest, highest) = settings.band_hz;
         assert!(freqs.len() > 100 && freqs.iter().all(|f| (lowest..=highest).contains(f)));
         for (s11, z_in) in s11.iter().zip(&z_in) {
             assert!((s11.norm() - 1.0 / 3.0).abs() < 1e-3 && (z_in.norm() - 100.0).abs() < 0.1, "{s11} {z_in}");
         }
-        assert!(match_at_port(&config, dt, &v_t[..10], &i_t[..10]).0.is_empty());
+        assert!(match_at_port(&settings, 50.0, dt, &v_t[..10], &i_t[..10]).0.is_empty());
 
         // So 8/9 of the power goes in
         let power = AntennaPower::new(10.0e9, 50.0, dt, (&v_t, &i_t), 0.0);

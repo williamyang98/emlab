@@ -1,12 +1,14 @@
 //! [`PatchConfig`]: a rectangular patch that a microstrip feeds.
 
-use ec_fdtd_3d::{
-    Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, LinePort, Material, MeshReport, Mesher, Shape,
-};
+use ec_fdtd_3d::{Aabb, ContinuousScene, FarFieldRegion, LinePort, Material, Mesher, Shape};
 use gpu_common::primitives::Axis3D;
 use rf_math::{microstrip_hammerstad_jensen, rectangular_patch_efficiency, rectangular_patch_resonance_hz};
 
-use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, copper_surface, evenly_spaced, valid_board};
+use super::evenly_spaced;
+use crate::{
+    AntennaDesign, AntennaRunSettings, FAR_FIELD_LABEL, PORT_LABEL, SOURCE_LABEL,
+    checks::{all_positive, copper_surface, valid_board},
+};
 
 /// A patch over a ground plane, in metres. Its feed reaches into it between two notches, which sets the impedance.
 ///
@@ -161,7 +163,18 @@ impl PatchConfig {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    /// The length that sets the resonance.
+    pub(crate) fn length_mut(&mut self) -> Option<&mut f64> {
+        Some(&mut self.patch_length_m)
+    }
+
+    pub(crate) fn growth_per_m(&self) -> Option<f64> {
+        Some(1.0 / self.patch_length_m)
+    }
+}
+
+impl AntennaDesign for PatchConfig {
+    fn validate(&self) -> Result<(), String> {
         all_positive(&[
             ("The target frequency", self.target_hz),
             ("The cell size", self.resolution_m),
@@ -197,8 +210,8 @@ impl PatchConfig {
     /// matched launch (a resistor and a source sharing the feed's edges), the measurement plane
     /// halfway along the feed, and a far-field box just inside the PML.
     ///
-    /// Its labels are in [`AntennaConfig::build`](crate::AntennaConfig::build).
-    pub fn build(&self) -> Result<ContinuousScene, String> {
+    /// Its labels are in [`AntennaDesign::build`].
+    fn build(&self) -> Result<ContinuousScene, String> {
         gpu_common::profile_scope!("PatchConfig::build");
         self.validate()?;
         let h = self.substrate_height_m;
@@ -239,12 +252,12 @@ impl PatchConfig {
         // A matched launch: what comes back ends in the resistor of the port
         let launch_gap = Aabb::cuboid([x0, feed_y.0, 0.0], [x0, feed_y.1, h]);
         let launch = scene.add_port(launch_gap, Axis3D::Z, self.z_ref_ohms);
-        scene.label(launch, SOURCE);
+        scene.label(launch, SOURCE_LABEL);
         let port = scene.add_line_port(LinePort::new(Axis3D::X, self.port_x_m(), feed, ground));
-        scene.label(port, PORT);
+        scene.label(port, PORT_LABEL);
 
         let far_field = scene.add_far_field(FarFieldRegion::Inset(self.ntff_pml_margin), self.far_field_freqs_hz());
-        scene.label(far_field, FAR_FIELD_BOX);
+        scene.label(far_field, FAR_FIELD_LABEL);
         Ok(scene)
     }
 
@@ -252,7 +265,7 @@ impl PatchConfig {
     /// every face. The air is at least a quarter wavelength deep at the lowest far-field
     /// frequency, and the patch's edges get straddling cells by the thirds rule
     /// (@pitfall(PIT-007)).
-    pub fn mesher(&self) -> Mesher {
+    fn mesher(&self) -> Mesher {
         Mesher::new(self.f_max_hz)
             .min_frequency(self.far_field_freqs_hz()[0])
             .resolution(self.resolution_m)
@@ -263,11 +276,20 @@ impl PatchConfig {
             .thirds_rule(true)
     }
 
-    /// [`Self::build`], meshed by [`Self::mesher`].
-    pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
-        gpu_common::profile_scope!("PatchConfig::mesh");
-        let scene = self.build()?;
-        let (discrete, report) = self.mesher().mesh(&scene)?;
-        Ok((scene, discrete, report))
+    fn run_settings(&self) -> AntennaRunSettings {
+        let estimate = self.estimated_resonance_hz();
+        AntennaRunSettings {
+            f_max_hz: self.f_max_hz,
+            run_duration_s: self.run_duration_s,
+            band_hz: self.band_hz(),
+            // The formula is good enough to leave out other modes, such as the ones across the width, which can be
+            // matched better
+            resonance_range_hz: (0.8 * estimate, 1.2 * estimate),
+            expected_resonance_hz: estimate,
+        }
+    }
+
+    fn plane_names(&self) -> [&'static str; 2] {
+        ["E-Plane (XZ, φ=0°/180°)", "H-Plane (YZ, φ=90°/270°)"]
     }
 }

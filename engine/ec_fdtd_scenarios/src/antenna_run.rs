@@ -14,7 +14,7 @@ impl LiveRun for AntennaRun {
     }
 
     fn suggested_z_slice(&self) -> usize {
-        self.substrate_z_mid
+        self.source_z
     }
 
     fn recommended_steps(&self) -> usize {

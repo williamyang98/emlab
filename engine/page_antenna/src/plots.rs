@@ -49,7 +49,7 @@ pub fn impedance(config: &AntennaConfig, results: &AntennaResults) -> MarkedPlot
         PlotSeries::solid("Resistance R", part(|r, i| r.z_in_ohms[i].re)),
         PlotSeries::solid("Reactance X", part(|r, i| r.z_in_ohms[i].im)),
     ];
-    let port = PlotMarker { name: "Port".to_owned(), axis: PlotAxis::Y, at: config.z_ref_ohms() };
+    let port = PlotMarker { name: "Port".to_owned(), axis: PlotAxis::Y, at: results.z_ref_ohms };
     MarkedPlot { data: over_frequency("Impedance", "Impedance (Ω)", series), lines: vec![port, target_line(config)] }
 }
 
@@ -70,7 +70,7 @@ pub fn smith(config: &AntennaConfig, results: &AntennaResults) -> SmithChart {
     let points = values.map(|((&freq_hz, s11), z)| SmithPoint { freq_hz, s11: [s11.re, s11.im], z_ohms: [z.re, z.im] });
     SmithChart {
         title: "Smith chart".to_owned(),
-        z_ref_ohms: config.z_ref_ohms(),
+        z_ref_ohms: results.z_ref_ohms,
         points: points.collect(),
         marked_hz: Some(config.target_hz()),
     }

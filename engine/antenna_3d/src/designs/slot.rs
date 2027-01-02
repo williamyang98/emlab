@@ -9,13 +9,15 @@
 //!  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓│ │▓▓▓▓▓▓
 //! ```
 
-use ec_fdtd_3d::{
-    Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, LinePort, Material, MeshReport, Mesher, Shape,
-};
+use ec_fdtd_3d::{Aabb, ContinuousScene, FarFieldRegion, LinePort, Material, Mesher, Shape};
 use gpu_common::primitives::Axis3D;
 use rf_math::{C0_SI, ETA_0_SI, MicrostripAnalytics, microstrip_hammerstad_jensen};
 
-use crate::config::{FAR_FIELD_BOX, PORT, SOURCE, all_positive, copper_surface, evenly_spaced, valid_board};
+use super::evenly_spaced;
+use crate::{
+    AntennaDesign, AntennaRunSettings, FAR_FIELD_LABEL, PORT_LABEL, SOURCE_LABEL,
+    checks::{all_positive, copper_surface, valid_board},
+};
 
 const MM: f64 = 1e-3;
 
@@ -221,7 +223,18 @@ impl SlotConfig {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    /// The length that sets the resonance.
+    pub(crate) fn length_mut(&mut self) -> Option<&mut f64> {
+        Some(&mut self.slot_length_m)
+    }
+
+    pub(crate) fn growth_per_m(&self) -> Option<f64> {
+        Some(1.0 / self.slot_length_m)
+    }
+}
+
+impl AntennaDesign for SlotConfig {
+    fn validate(&self) -> Result<(), String> {
         all_positive(&[
             ("The target frequency", self.target_hz),
             ("The length of the slot", self.slot_length_m),
@@ -249,8 +262,8 @@ impl SlotConfig {
     /// The antenna in metres. The ground is a sheet with the slot cut out of it. Either a port in the slot drives it, or a
     /// trace on top of a board that has a matched source at its start, and the port halfway to the slot.
     ///
-    /// Its labels are in [`AntennaConfig::build`](crate::AntennaConfig::build).
-    pub fn build(&self) -> Result<ContinuousScene, String> {
+    /// Its labels are in [`AntennaDesign::build`].
+    fn build(&self) -> Result<ContinuousScene, String> {
         gpu_common::profile_scope!("SlotConfig::build");
         self.validate()?;
         let (width, height) = self.ground_size_m();
@@ -274,7 +287,7 @@ impl SlotConfig {
             SlotFeed::Direct => {
                 let gap = Aabb::cuboid([xc, slot_y.0, 0.0], [xc, slot_y.1, 0.0]);
                 let port = scene.add_port(gap, Axis3D::Y, self.z_ref_ohms);
-                scene.label(port, PORT);
+                scene.label(port, PORT_LABEL);
             }
             SlotFeed::Microstrip(line) => {
                 let (h, x) = (line.board_thickness_m, around(xc + line.feed_offset_m, line.feed_width_m));
@@ -284,19 +297,19 @@ impl SlotConfig {
                 // What comes back ends in the resistor of the port
                 let launch = Aabb::cuboid([x.0, LAUNCH_M, 0.0], [x.1, LAUNCH_M, h]);
                 let source = scene.add_port(launch, Axis3D::Z, self.z_ref_ohms);
-                scene.label(source, SOURCE);
+                scene.label(source, SOURCE_LABEL);
                 let port = scene.add_line_port(LinePort::new(Axis3D::Y, self.port_center_m()[1], feed, ground));
-                scene.label(port, PORT);
+                scene.label(port, PORT_LABEL);
             }
         }
         let far_field = scene.add_far_field(FarFieldRegion::Inset(self.ntff_pml_margin), self.far_field_freqs_hz());
-        scene.label(far_field, FAR_FIELD_BOX);
+        scene.label(far_field, FAR_FIELD_LABEL);
         Ok(scene)
     }
 
     /// Cells of `resolution_m` or less in the board, and air around it that is at least a quarter wavelength deep at the
     /// lowest far-field frequency. The edges of the copper get cells by the thirds rule (@pitfall(PIT-007)).
-    pub fn mesher(&self) -> Mesher {
+    fn mesher(&self) -> Mesher {
         Mesher::new(self.f_max_hz)
             .min_frequency(self.far_field_freqs_hz()[0])
             .resolution(self.resolution_m)
@@ -305,11 +318,17 @@ impl SlotConfig {
             .thirds_rule(true)
     }
 
-    /// [`Self::build`], meshed by [`Self::mesher`].
-    pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
-        gpu_common::profile_scope!("SlotConfig::mesh");
-        let scene = self.build()?;
-        let (discrete, report) = self.mesher().mesh(&scene)?;
-        Ok((scene, discrete, report))
+    fn run_settings(&self) -> AntennaRunSettings {
+        AntennaRunSettings {
+            f_max_hz: self.f_max_hz,
+            run_duration_s: self.run_duration_s,
+            band_hz: self.band_hz(),
+            resonance_range_hz: self.band_hz(),
+            expected_resonance_hz: self.target_hz,
+        }
+    }
+
+    fn plane_names(&self) -> [&'static str; 2] {
+        ["Along the slot, H-Plane (XZ, φ=0°/180°)", "Across the slot, E-Plane (YZ, φ=90°/270°)"]
     }
 }

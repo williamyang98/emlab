@@ -37,10 +37,6 @@ impl Solver3d for Via3d {
         })
     }
 
-    fn design_of(run: &ViaProbeSet) -> &ViaConfig {
-        &run.config
-    }
-
     fn validate(design: &ViaConfig) -> Result<(), String> {
         design.validate()
     }

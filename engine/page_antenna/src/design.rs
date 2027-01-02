@@ -1,6 +1,6 @@
 //! What the page edits: one antenna of each kind, and which of them is shown.
 
-use antenna_3d::{AntennaConfig, InvertedFConfig, InvertedFShape, MeanderedArm, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip, StraightArm};
+use antenna_3d::{AntennaConfig, AntennaDesign as _, InvertedFConfig, InvertedFShape, MeanderedArm, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip, StraightArm};
 use pcb_stackup::LengthUnit;
 use phased_array_3d::{ArrayTaper, PhasedArrayConfig};
 
@@ -340,8 +340,9 @@ impl Changes {
         self.number("port", from.z_ref_ohms(), to.z_ref_ohms(), ohms);
         // They follow the target, but not that of a patch
         if from.target_hz() == to.target_hz() || matches!(from, AntennaConfig::Patch(_)) {
-            self.number("max frequency", from.f_max_hz(), to.f_max_hz(), ghz);
-            self.number("run time", from.run_duration_s(), to.run_duration_s(), ns);
+            let (from, to) = (from.run_settings(), to.run_settings());
+            self.number("max frequency", from.f_max_hz, to.f_max_hz, ghz);
+            self.number("run time", from.run_duration_s, to.run_duration_s, ns);
         }
     }
 

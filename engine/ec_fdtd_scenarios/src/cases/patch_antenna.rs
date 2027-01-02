@@ -9,7 +9,7 @@
 //! - Exact broadside directivity (`5.0 .. 9.5 dBi`), front-to-back ratio (`>= 8.0 dB`), and
 //!   E/H-plane half-power beamwidths from the 6-face GPU NTFF Huygens-box probe
 
-use antenna_3d::{AntennaRun, AntennaSimulation, CUT_HALF_SAMPLES, PatchConfig};
+use antenna_3d::{AntennaDesign as _, AntennaRun, AntennaSimulation, CUT_HALF_SAMPLES, PatchConfig};
 use ec_fdtd_3d::{PulsedRun as _, Simulation};
 use gpu_common::GpuStream;
 
@@ -103,7 +103,7 @@ impl ScenarioFamily for PatchAntenna {
         spec: &PatchConfig,
         stream: GpuStream,
     ) -> Result<(Simulation, AntennaRun), String> {
-        let (antenna, ..) = AntennaSimulation::from_config(stream, spec.clone())?;
+        let (antenna, ..) = AntennaSimulation::from_config(stream, spec)?;
         Ok(antenna.into_parts())
     }
 
@@ -245,7 +245,7 @@ impl ScenarioFamily for PatchAntenna {
     }
 
     fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
-        cx.run.far_field().map(|far| far.polar_plot(cx.run.config.plane_names())).into_iter().collect()
+        cx.run.far_field().map(|far| far.polar_plot(cx.spec.plane_names())).into_iter().collect()
     }
 
     fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
