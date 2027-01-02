@@ -50,6 +50,7 @@ say so: `width_m`, `f_max_hz`, `z0_ohms`.
 | S-parameters and dispersion of a trace | [`em_lab.transmission_line_3d`](./api/transmission_line_3d.md) | GPU, seconds |
 | TDR and S-parameters of a via with its traces | [`em_lab.via_3d`](./api/via_3d.md) | GPU, a minute or more |
 | Via dimensions that match an impedance | [`optimise`](./designs.md#matching-a-via) in `via_25d` or `via_3d` | CPU, seconds, or GPU, minutes |
+| S11, gain and efficiency of an antenna on a board | [`em_lab.antenna_3d`](./designs.md#an-antenna) | GPU, seconds |
 | The pattern of a patch array | [`em_lab.phased_array_3d`](./api/phased_array_3d.md) | GPU, seconds |
 | Voltage drop, via currents and temperature of a board | [`em_lab.board_power`](./power.md) | CPU, seconds |
 | What a hatched plane changes, and why | [`em_lab.planar_mom`](./api/planar_mom.md) | CPU, about a second |

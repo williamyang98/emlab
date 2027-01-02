@@ -1,5 +1,5 @@
-//! What the Python simulations of the 3D designs (`em_lab.via_3d`, `em_lab.transmission_line_3d`
-//! and `em_lab.phased_array_3d`) share. They hold their `Simulation` as a Python object, so that
+//! What the Python simulations of the 3D designs (`em_lab.via_3d`, `em_lab.transmission_line_3d`,
+//! `em_lab.antenna_3d` and `em_lab.phased_array_3d`) share. They hold their `Simulation` as a Python object, so that
 //! the caller can also step it, stream its fields or show it in a window.
 
 use ec_fdtd_3d::{
@@ -153,21 +153,26 @@ impl<R: PulsedRun + Send + Sync> DesignRun<R> {
 }
 
 /// The Python class and `simulate` function of a design driven by a pulse: `$runs` is its
-/// `PulsedRun`, and `$bake` goes from a stream, a config and a meshed scene to the simulation.
+/// `PulsedRun`, and `$bake` goes from a stream, the config's `inner` and a meshed scene to the simulation. `$methods` are
+/// those that only this design has.
 macro_rules! pulsed_simulation_class {
     (
         $(#[$doc:meta])*
         $class:ident, $name:literal, $module:literal,
-        config: $config:ident, results: $results:ident, runs: $run:ty, bake: $bake:path $(,)?
+        config: $config:ident, results: $results:ident, runs: $run:ty, bake: $bake:path
+        $(, methods: { $($methods:tt)* })? $(,)?
     ) => {
         $(#[$doc])*
         #[pyclass(name = $name, module = $module, frozen)]
         pub struct $class {
             design: $crate::design_run::DesignRun<$run>,
+            config: $config,
         }
 
         #[pymethods]
         impl $class {
+            $($($methods)*)?
+
             /// Meshes the design and bakes it onto `stream`. `scene` is meshed instead of
             /// `config.build()`, with `mesher` instead of `config.mesher()`. Releases the GIL.
             #[new]
@@ -175,16 +180,16 @@ macro_rules! pulsed_simulation_class {
             fn new(
                 py: Python<'_>,
                 stream: &$crate::gpu::PyGpuStream,
-                config: &$config,
+                config: $config,
                 scene: Option<$crate::fdtd_3d::PyContinuousScene>,
                 mesher: Option<$crate::fdtd_3d::PyMesher>,
             ) -> PyResult<Self> {
                 let scene = scene.map_or_else(|| config.build(), Ok)?;
                 let mesher = mesher.map_or_else(|| config.mesher(), Ok)?;
                 let meshed = $crate::design_run::mesh_scene(py, scene, mesher)?;
-                let (stream, config) = (stream.inner.clone(), config.inner.clone());
+                let (stream, inner) = (stream.inner.clone(), config.inner.clone());
                 let simulation = py
-                    .detach(|| $bake(stream, config, &meshed.0, meshed.1.clone(), &meshed.2))
+                    .detach(|| $bake(stream, inner, &meshed.0, meshed.1.clone(), &meshed.2))
                     .map_err($crate::design_run::runtime_err)?;
                 Ok(Self {
                     design: $crate::design_run::DesignRun::new(
@@ -192,12 +197,13 @@ macro_rules! pulsed_simulation_class {
                         simulation.into_parts(),
                         meshed,
                     )?,
+                    config,
                 })
             }
 
             #[getter]
             fn config(&self) -> $config {
-                self.design.run.config.clone().into()
+                self.config.clone()
             }
 
             #[getter]
@@ -299,7 +305,7 @@ macro_rules! pulsed_simulation_class {
         fn simulate(
             py: Python<'_>,
             context: &$crate::gpu::PyGpuContext,
-            config: &$config,
+            config: $config,
             scene: Option<$crate::fdtd_3d::PyContinuousScene>,
             mesher: Option<$crate::fdtd_3d::PyMesher>,
         ) -> PyResult<$results> {

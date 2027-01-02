@@ -14,6 +14,7 @@ import pytest
 import em_lab
 from em_lab import (
     _native,
+    antenna_3d,
     board_power,
     ec_fdtd_3d,
     electrostatic_2d,
@@ -32,6 +33,7 @@ from em_lab import (
 )
 
 MODULES = [
+    antenna_3d,
     board_power,
     ec_fdtd_3d,
     electrostatic_2d,

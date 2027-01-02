@@ -691,6 +691,102 @@ print(f"{line_2d.solve(hatched, scene=scene, planar=planar).tem.z0_ohms:.1f} ohm
 If the design's results are not the ones you want, stop using it after `build` and continue with
 [your own scene](./scenes.md): mesh it, run it and read your own probes.
 
+## An antenna
+
+`antenna_3d` has a patch, an inverted-F and a slot. Each has a config that draws it, and all are measured the same way: S11 at
+the port, and the far field around the board. This is an inverted-F for Bluetooth, with coarse cells to finish in a second:
+
+```python
+from em_lab import antenna_3d
+
+antenna = antenna_3d.InvertedFConfig.bluetooth().replace(resolution_m=1.5 * MM, edge_cell_m=0.4 * MM)
+results = antenna_3d.simulate(context, antenna)
+resonance, far = results.resonance, results.far_field
+print(f"{resonance.freq_hz / 1e9:.2f} GHz, {resonance.bandwidth_hz / 1e6:.0f} MHz wide")
+# 2.45 GHz, 286 MHz wide
+print(f"{results.worst_s11_db(2.402e9, 2.48e9):.0f} dB or less in the Bluetooth band")
+# -19 dB or less in the Bluetooth band
+print(f"gain {far.gain_dbi:.1f} dBi, {100 * far.efficiency:.0f} % radiated")
+# gain 2.8 dBi, 92 % radiated
+print(results.was_long_enough)
+# True
+```
+
+`was_long_enough` is `False` if the antenna still rang at the end. Then the results are not to be trusted, so raise
+`run_duration_s`. `far.xz_plane`, `far.yz_plane` and `far.sphere` have the directivity by direction.
+
+`tune` changes the length until the antenna resonates at its `target_hz`. All else stays, so look at the match again afterwards:
+
+```python
+tuned, results = antenna_3d.tune(context, antenna.replace(target_hz=2.3e9))
+print(f"arm of {tuned.shape.arm_length_m / MM:.1f} mm: {results.resonance.freq_hz / 1e9:.2f} GHz")
+# arm of 22.5 mm: 2.30 GHz
+```
+
+What is near an antenna detunes it. To see how much, add it to the scene, here a lid of plastic 1 mm above the board:
+
+```python
+scene = antenna.build()
+(x0, y0, _), (x1, y1, top) = scene.bounds()
+lid = Shape.cuboid((x0, y0, top + 1 * MM), (x1, y1, top + 2 * MM))
+scene.add(Material.dielectric("lid", 3.0), lid)
+covered = antenna_3d.simulate(context, antenna, scene=scene)
+print(f"{covered.resonance.freq_hz / 1e9:.2f} GHz under the lid")
+# 2.37 GHz under the lid
+```
+
+### An antenna of your own
+
+An antenna doesn't have to be one of these. `simulate` takes any object with the three methods of
+[`AntennaDesign`](./api/antenna_3d.md#antennadesign): `build` draws it, `mesher` says how fine the cells are, and
+`run_settings` at which frequencies to look. This is half a wavelength of strip in air, with a port in its middle:
+
+```python
+import numpy as np
+from em_lab.ec_fdtd_3d import ContinuousScene, Mesher
+
+
+class Dipole:
+    def __init__(self, length_m):
+        self.length_m = length_m
+        self.half_wave_hz = 299_792_458 / (2 * length_m)
+
+    def build(self):
+        end, half = self.length_m / 2, 0.5 * MM
+        scene = ContinuousScene()
+        for side in ((-end, -half), (half, end)):
+            scene.add(Material.pec(), Shape.sheet_xy(0.0, side, (-half, half)))
+        gap = ((-half, -half, 0.0), (half, half, 0.0))
+        port = scene.add_port(gap, "x", impedance_ohms=73.0)
+        scene.label(port, antenna_3d.PORT_LABEL)
+        box = scene.add_far_field(2, np.linspace(0.8, 1.1, 16) * self.half_wave_hz)
+        scene.label(box, antenna_3d.FAR_FIELD_LABEL)
+        return scene
+
+    def mesher(self):
+        return Mesher.rf_band(0.8 * self.half_wave_hz, 1.6 * self.half_wave_hz).resolution(1 * MM)
+
+    def run_settings(self):
+        return antenna_3d.AntennaRunSettings(
+            f_max_hz=1.6 * self.half_wave_hz,
+            run_duration_s=12 / self.half_wave_hz,
+            band_hz=(0.6 * self.half_wave_hz, 1.4 * self.half_wave_hz),
+            expected_resonance_hz=0.95 * self.half_wave_hz,
+        )
+
+
+dipole = Dipole(40 * MM)
+results = antenna_3d.simulate(context, dipole)
+_, z = results.match_at(results.resonance.freq_hz)
+print(f"{z.real:.0f} ohm, {results.far_field.directivity_dbi:.2f} dBi")
+# 73 ohm, 2.14 dBi
+```
+
+Textbooks give a thin dipole 73 ohm and 2.15 dBi.
+
+The labels are how a run finds the port and the far-field box. Far fields are recorded only at the frequencies given to
+`add_far_field`, and the one nearest to the resonance is used, so put them close together around it.
+
 ## Steering an array
 
 `phased_array_3d` drives a grid of patches with a continuous sine and gives the pattern they radiate:
@@ -731,3 +827,6 @@ print(results.complete)
 
 `run.simulation` is an ordinary [`Simulation`](./api/ec_fdtd_3d.md#simulation). You can add probes to
 it, stream its fields or show it in a window, as the next pages describe.
+
+An `AntennaSimulation` also has `evaluate`, which gives the far field of the run so far. `examples/demo_patch_antenna.py`
+shows the radiation of a patch in a window as it builds up.

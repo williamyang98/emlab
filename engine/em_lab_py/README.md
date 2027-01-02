@@ -7,8 +7,8 @@ NumPy arrays in and out.
   field streaming. It runs on any GPU with Vulkan, DirectX 12 or Metal, without CUDA.
 - **2D, on the CPU:** an electrostatic solver for the impedance of any cross-section, and a planar one for what hatched
   ground planes change.
-- **Designs:** transmission lines, differential pairs, vias and patch arrays, from a short config to
-  impedances, TDR, S-parameters and radiation patterns.
+- **Designs:** transmission lines, differential pairs, vias, antennas and patch arrays, from a short config to
+  impedances, TDR, S-parameters, gain and radiation patterns.
 - **Power:** the voltage drop, the current in the vias and the temperature of an imported board, on the CPU.
 - **Helpers:** textbook RF formulas, pulses, TDR and S-parameter extraction, a CPU/GPU profiler, and
   a native window that shows a run live.

@@ -129,6 +129,7 @@ A steered beam falls short by 3 to 4°. That is expected: each patch sends most 
 | `engine/ec_fdtd_scenarios/src/cases/inverted_f_antenna.rs` | The straight and the meandered inverted-F, against their measurements | No, needs a GPU |
 | `engine/antenna_3d/tests/antenna_pipeline.rs` | The steps by hand give the same as in one call, and the runs are long enough. Both inverted-Fs and the slot for Bluetooth cover their band, and the stub of the slot does what its formula says. A patch, two inverted-Fs and a slot that are 5 to 15 % off are tuned to within 0.5 % of their target. Without losses all power is radiated, and the losses of a patch cost what its formula says | Meshes only |
 | `engine/antenna_3d/tests/own_antenna.rs` | A dipole in air that `antenna_3d` doesn't know: 72 Ω and 2.14 dBi, where textbooks give 73 Ω and 2.15 dBi. Settings and scenes that can't be measured are refused | No, needs a GPU |
+| `engine/em_lab_py/tests/test_designs_3d.py` | The same dipole drawn in Python, tuning, and what a plastic lid does, all with coarse cells. Looking at an antenna during its run doesn't change its results | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/slot_antenna.rs` | Slot in a plate | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/planar_phased_array.rs` | Arrays | No, needs a GPU |
 | `engine/phased_array_3d/tests/phased_array_pipeline.rs` | Arrays of 2 × 2 and 4 × 4, from the array design | Meshes only |

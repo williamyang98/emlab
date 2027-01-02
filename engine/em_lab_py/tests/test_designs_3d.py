@@ -1,4 +1,4 @@
-"""The 3D designs: `em_lab.transmission_line_3d`, `em_lab.via_3d` and `em_lab.phased_array_3d`.
+"""The 3D designs: `em_lab.transmission_line_3d`, `em_lab.via_3d`, `em_lab.antenna_3d` and `em_lab.phased_array_3d`.
 
 The GPU runs use coarse meshes: they check the bindings, not the solver's accuracy.
 """
@@ -14,6 +14,7 @@ import pytest
 
 import em_lab
 from em_lab import (
+    antenna_3d,
     electrostatic_2d,
     gpu,
     phased_array_3d,
@@ -23,7 +24,17 @@ from em_lab import (
     via_25d,
     via_3d,
 )
-from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
+from em_lab.antenna_3d import (
+    AntennaRunSettings,
+    AntennaSimulation,
+    InvertedFConfig,
+    MeanderedArm,
+    PatchConfig,
+    SlotConfig,
+    SlotMicrostrip,
+    StraightArm,
+)
+from em_lab.ec_fdtd_3d import ContinuousScene, Material, Mesher, Shape
 from em_lab.line_design import CoplanarGuard, GuardStitchingVias, LineConfig, PlaneHatch, Settings3d
 from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT, PcbStackup
 from em_lab.phased_array_3d import PhasedArrayConfig, PhasedArraySimulation
@@ -835,6 +846,205 @@ def test_a_via_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) ->
     patched = via_3d.simulate(context, via, scene=scene).tdr
     assert patched is not None
     assert patched.regions[0].min_ohms < 0.9 * as_drawn.tdr.regions[0].min_ohms
+
+
+# em_lab.antenna_3d ---------------------------------------------------------------------------
+
+
+def coarse_patch() -> PatchConfig:
+    return PatchConfig(resolution_m=0.45 * MM)
+
+
+def coarse_inverted_f() -> InvertedFConfig:
+    return InvertedFConfig(resolution_m=1.5 * MM, edge_cell_m=0.4 * MM)
+
+
+@pytest.mark.parametrize("kind", [PatchConfig, InvertedFConfig, SlotConfig])
+def test_antenna_presets_mesh_and_can_be_written_down(
+    kind: type[PatchConfig] | type[InvertedFConfig] | type[SlotConfig],
+) -> None:
+    presets = kind.presets()
+    assert kind() == presets[0] and len(presets) == {PatchConfig: 1, InvertedFConfig: 4, SlotConfig: 2}[kind]
+    for antenna in presets:
+        assert eval(repr(antenna), vars(antenna_3d)) == antenna
+        scene, discrete, report = antenna.mesh()
+        assert report.grid.size == discrete.size
+        labels = {scene.label_of(id) for id in scene.feature_ids()}
+        assert {antenna_3d.PORT_LABEL, antenna_3d.FAR_FIELD_LABEL} <= labels
+        settings = antenna.run_settings()
+        assert eval(repr(settings), vars(antenna_3d)) == settings
+        assert settings.f_max_hz == antenna.f_max_hz and settings.run_duration_s == antenna.run_duration_s
+
+
+def test_antenna_configs_are_checked() -> None:
+    patch = PatchConfig.rogers_10ghz()
+    assert patch.estimated_resonance_hz == pytest.approx(10.6e9, rel=0.01)
+    assert 0.9 < patch.estimated_efficiency < 1.0 and patch.feed_z0_ohms == pytest.approx(50.0, abs=2.0)
+    assert patch.replace(copper_roughness_m=None).copper_roughness_m is None
+    with pytest.raises(ValueError, match="length of the patch"):
+        patch.replace(patch_length_m=-1.0)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'patch_size'"):
+        patch.replace(patch_size=1.0)  # type: ignore[call-arg]
+
+    straight = InvertedFConfig.bluetooth()
+    assert straight.shape == StraightArm() and straight.board_length_m > straight.ground_length_m
+    folded = straight.replace(shape=MeanderedArm(folds=1))
+    assert isinstance(folded.shape, MeanderedArm) and folded.shape.folds == 1
+    assert InvertedFConfig.ti_cc2430db().shape == "ti_swru120"
+    with pytest.raises(ValueError, match="a shape is a StraightArm, a MeanderedArm or 'ti_swru120', not 'f'"):
+        straight.replace(shape="f")  # type: ignore[arg-type]
+    # An arm is checked with the board it is on
+    with pytest.raises(ValueError):
+        straight.replace(shape=StraightArm(arm_length_m=2.0 * straight.board_width_m))
+
+    slot = SlotConfig.bluetooth()
+    assert slot.feed == SlotMicrostrip() and slot.replace(feed=None).feed is None
+    assert SlotConfig.bare_plate_10ghz().half_wave_hz == pytest.approx(10.0e9, rel=0.01)
+    faster = slot.with_target_hz(2.0 * slot.target_hz)
+    assert faster.f_max_hz == 2.0 * slot.f_max_hz and faster.run_duration_s == 0.5 * slot.run_duration_s
+    assert faster.slot_length_m == slot.slot_length_m
+
+
+def test_an_antenna_has_a_match_and_a_far_field(context: gpu.GpuContext) -> None:
+    results = antenna_3d.simulate(context, coarse_inverted_f())
+    assert results.complete and results.was_long_enough
+    resonance, far = results.resonance, results.far_field
+    assert resonance is not None and far is not None
+    assert resonance.freq_hz == pytest.approx(2.44e9, rel=0.03)
+
+    at = int(np.argmin(results.s11_db))
+    assert results.freqs_hz[at] == resonance.freq_hz and results.s11_db[at] == resonance.s11_db < -10.0
+    z = results.z_in_ohms
+    np.testing.assert_allclose(results.s11, (z - results.z_ref_ohms) / (z + results.z_ref_ohms), atol=1e-9)
+    match = results.match_at(resonance.freq_hz)
+    assert match is not None and match[1] == pytest.approx(complex(z[at]))
+    assert results.match_at(1e9) is None
+    assert resonance.band_hz is not None and resonance.bandwidth_hz is not None
+    assert resonance.bandwidth_hz == resonance.band_hz[1] - resonance.band_hz[0] > 0.0
+    worst = results.worst_s11_db(*resonance.band_hz)
+    assert worst is not None and worst == pytest.approx(-10.0, abs=0.1)
+
+    power = far.power
+    assert power.radiated < power.accepted < power.available
+    assert far.efficiency == pytest.approx(power.radiated / power.accepted)
+    assert 0.85 < far.efficiency < 1.0  # the board has loss
+    assert far.gain_dbi == pytest.approx(far.directivity_dbi + 10.0 * np.log10(far.efficiency))
+    assert far.realized_gain_dbi == pytest.approx(far.gain_dbi + 10.0 * np.log10(power.accepted / power.available))
+    assert far.sphere.directivity_dbi.size == np.prod(far.sphere_shape)
+    assert far.sphere.directivity_dbi.max() == pytest.approx(far.directivity_dbi)
+    assert far.xz_plane.directivity_dbi.shape == far.yz_plane.directivity_dbi.shape == (1, 361)
+
+
+def test_an_antenna_can_be_looked_at_during_its_run(context: gpu.GpuContext) -> None:
+    patch = coarse_patch()
+    whole = antenna_3d.simulate(context, patch)
+    run = AntennaSimulation(context.stream(), patch)
+    assert run.config == patch and run.results().resonance is None
+    run.step(run.total_steps // 2)
+    so_far = run.evaluate()
+    assert not so_far.complete and so_far.s11_drift is None and so_far.was_long_enough is None
+    assert len(so_far.port_voltage_v) == run.simulation.current_step == run.total_steps // 2
+    assert so_far.far_field is not None and so_far.far_field.directivity_dbi > 5.0
+    cut = run.simulation.eval_ntff_phi_cut(run.far_field_box, 0.0, n_theta=91).wait()
+    assert cut.directivity_dbi.shape[-1] == 91
+
+    # Looking at it changes nothing
+    results = run.run()
+    np.testing.assert_array_equal(results.port_voltage_v, whole.port_voltage_v)
+    np.testing.assert_array_equal(results.s11, whole.s11)
+    assert results.far_field is not None and whole.far_field is not None
+    assert results.far_field.gain_dbi == pytest.approx(whole.far_field.gain_dbi, abs=1e-6)
+    assert all(width is not None and 40.0 < width < 110.0 for width in results.far_field.beamwidths_deg)
+    run.reset()
+    assert run.simulation.current_step == 0 and run.results().far_field is None
+
+
+def test_an_antenna_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -> None:
+    antenna = coarse_inverted_f()
+
+    def resonance_hz(scene: ContinuousScene) -> float:
+        resonance = antenna_3d.simulate(context, antenna, scene=scene).resonance
+        assert resonance is not None
+        return resonance.freq_hz
+
+    scene = antenna.build()
+    alone = resonance_hz(scene)
+    (x0, y0, _), (x1, y1, z1) = scene.bounds()
+    scene.add(Material.dielectric("case", 3.0), Shape.cuboid((x0, y0, z1 + 1 * MM), (x1, y1, z1 + 2 * MM)))
+    assert 0.94 * alone < resonance_hz(scene) < 0.99 * alone
+
+
+def test_tuning_moves_the_resonance_to_the_target(context: gpu.GpuContext) -> None:
+    base = coarse_inverted_f().replace(target_hz=2.3e9)
+    tuned, results = antenna_3d.tune(context, base)
+    assert results.resonance is not None and results.resonance.freq_hz == pytest.approx(2.3e9, rel=0.004)
+    assert isinstance(tuned.shape, StraightArm) and isinstance(base.shape, StraightArm)
+    assert tuned.shape.arm_length_m > base.shape.arm_length_m
+    assert tuned.replace(shape=base.shape) == base
+    with pytest.raises(ValueError, match="none to change"):
+        antenna_3d.tune(context, InvertedFConfig.ti_cc2430db())
+
+
+class Dipole:
+    """A strip in air with a port in its middle, along x. `em_lab` doesn't know it."""
+
+    def __init__(self, length_m: float, far_field_label: str = antenna_3d.FAR_FIELD_LABEL) -> None:
+        self.length_m = length_m
+        self.half_wave_hz = rf_math.C0_SI / (2.0 * length_m)
+        self.far_field_label = far_field_label
+
+    def build(self) -> ContinuousScene:
+        end, half = self.length_m / 2, 0.5 * MM
+        scene = ContinuousScene()
+        for side in ((-end, -half), (half, end)):
+            scene.add(Material.pec(), Shape.sheet_xy(0.0, side, (-half, half)))
+        port = scene.add_port(((-half, -half, 0.0), (half, half, 0.0)), "x", impedance_ohms=73.0)
+        scene.label(port, antenna_3d.PORT_LABEL)
+        box = scene.add_far_field(2, (np.linspace(0.8, 1.1, 16) * self.half_wave_hz).tolist())
+        scene.label(box, self.far_field_label)
+        return scene
+
+    def mesher(self) -> Mesher:
+        return Mesher.rf_band(0.8 * self.half_wave_hz, 1.6 * self.half_wave_hz).resolution(1.0 * MM)
+
+    def run_settings(self) -> AntennaRunSettings:
+        return AntennaRunSettings(
+            f_max_hz=1.6 * self.half_wave_hz,
+            run_duration_s=12.0 / self.half_wave_hz,
+            band_hz=(0.6 * self.half_wave_hz, 1.4 * self.half_wave_hz),
+            expected_resonance_hz=0.95 * self.half_wave_hz,
+        )
+
+
+def test_an_antenna_drawn_in_python_is_measured_like_the_others(context: gpu.GpuContext) -> None:
+    """Textbooks give a thin dipole 73 ohm and 2.15 dBi."""
+    dipole = Dipole(40 * MM)
+    run = AntennaSimulation(context.stream(), dipole)
+    assert run.config is dipole
+    results = run.run()
+    resonance, far = results.resonance, results.far_field
+    assert resonance is not None and far is not None and results.z_ref_ohms == 73.0
+    assert 0.88 < resonance.freq_hz / dipole.half_wave_hz < 0.98
+    match = results.match_at(resonance.freq_hz)
+    assert match is not None and match[1].real == pytest.approx(73.0, abs=8.0)
+    assert far.directivity_dbi == pytest.approx(2.15, abs=0.15)
+    assert far.efficiency == pytest.approx(1.0, abs=0.01)
+
+
+def test_antennas_that_cant_be_measured_are_refused(context: gpu.GpuContext) -> None:
+    settings = Dipole(40 * MM).run_settings()
+    assert settings.resonance_range_hz == settings.band_hz
+    with pytest.raises(ValueError, match="band must end above its start"):
+        AntennaRunSettings(
+            f_max_hz=settings.f_max_hz,
+            run_duration_s=settings.run_duration_s,
+            band_hz=(3e9, 2e9),
+            expected_resonance_hz=2.5e9,
+        )
+    with pytest.raises(TypeError, match=r"an antenna needs the method build\(\), which int doesn't have"):
+        antenna_3d.simulate(context, 3)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match=antenna_3d.FAR_FIELD_LABEL):
+        antenna_3d.simulate(context, Dipole(40 * MM, far_field_label="box"))
 
 
 # em_lab.phased_array_3d ----------------------------------------------------------------------

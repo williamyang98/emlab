@@ -25,6 +25,7 @@ pollster = { workspace = true }
 pyo3 = { workspace = true, features = ["abi3-py310"] }
 wgpu = { workspace = true }
 # local workspace crates
+antenna_3d = { path = "../antenna_3d" }
 board_power = { path = "../board_power" }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d = { path = "../electrostatic_2d" }

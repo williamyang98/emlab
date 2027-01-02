@@ -7,6 +7,7 @@
 //! Without the `ui` feature (on by default), `em_lab.ui` is missing and nothing here links `egui` or
 //! `winit`.
 
+mod antenna_3d;
 mod arrays;
 mod board_power;
 mod design_run;
@@ -73,6 +74,7 @@ fn add_submodule(
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "gpu", gpu::register)?;
+    add_submodule(m, "antenna_3d", antenna_3d::register)?;
     add_submodule(m, "board_power", board_power::register)?;
     add_submodule(m, "ec_fdtd_3d", fdtd_3d::register)?;
     add_submodule(m, "electrostatic_2d", electrostatic_2d::register)?;

@@ -199,6 +199,12 @@ fn stage_drive<R: PulsedRun>(
 pub async fn run_to_completion(run: &impl PulsedRun, sim: &mut Simulation) -> Result<(), String> {
     let remaining = run.total_steps().saturating_sub(sim.current_step());
     run.step(sim, remaining)?;
+    read_so_far(run, sim).await
+}
+
+/// Waits until the samples of all steps so far are in the probes' histories, and evaluates the far field of these steps. The
+/// run can go on after that.
+pub async fn read_so_far(run: &impl PulsedRun, sim: &mut Simulation) -> Result<(), String> {
     run.flush_probes(sim).map_err(|e| e.to_string())?;
     for probe in run.probes() {
         probe.read_history().await.map_err(|e| e.to_string())?;
