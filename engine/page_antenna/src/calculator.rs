@@ -476,6 +476,10 @@ impl AntennaPage {
             ui.add_space(4.0);
             ui.colored_label(Tone::Warn.in_ui(ui), format!("3D is of the design before: {changes}"));
         }
+        if let Some((tone, text)) = self.tuned_text() {
+            ui.add_space(4.0);
+            ui.colored_label(tone.in_ui(ui), text);
+        }
         let was_too_short = self.single_run().is_some_and(|run| run.results.was_long_enough() == Some(false));
         if was_too_short && fit == Fit::Current {
             ui.add_space(4.0);
@@ -492,6 +496,49 @@ impl AntennaPage {
         }
         ui.add_space(8.0);
         self.run_buttons_ui(ui, &validation);
+    }
+
+    /// How the last tuning ended, until the next edit.
+    fn tuned_text(&self) -> Option<(Tone, String)> {
+        let outcome = self.tuner.outcome().filter(|outcome| AntennaKind::of(&outcome.config) == self.design.kind)?;
+        let found = match &outcome.found {
+            Err(why) => return Some((Tone::Fail, format!("The length couldn't be tuned: {why}"))),
+            Ok(found) => found,
+        };
+        let (from, to) = (self.unit.format(found.from_m), self.unit.format(found.to_m));
+        let change = if from == to { format!("L stays at {to}") } else { format!("L {from} → {to}") };
+        let resonance = format!("{:.3} GHz", found.resonance_hz / GHZ);
+        if found.is_reached {
+            let runs = if found.runs == 1 { "1 run".to_owned() } else { format!("{} runs", found.runs) };
+            return Some((Tone::Pass, format!("{change}: it resonates at {resonance}, after {runs}")));
+        }
+        let target = format!("{:.3} GHz", outcome.config.target_hz() / GHZ);
+        let why = if found.is_out_of_reach {
+            format!("The other sizes leave no room for a length that reaches {target}")
+        } else {
+            format!("This is the closest to {target} that was found")
+        };
+        Some((Tone::Warn, format!("{change}: it resonates at {resonance}. {why}")))
+    }
+
+    /// The button that changes the length for the target.
+    fn tune_button_ui(&mut self, ui: &mut Ui, validation: &Result<(), String>) {
+        let Some(config) = self.design.single() else { return };
+        let cannot = match validation {
+            Err(why) => Some(why.as_str()),
+            Ok(()) if config.length_m().is_none() => Some("The sizes of this antenna are given. Pick the straight shape to tune it"),
+            Ok(()) => None,
+        };
+        let help = "Change the length L until the antenna resonates at the target. All other sizes stay. It takes a few runs \
+                    in 3D, and an edit ends it.";
+        let mut response = ui.add_enabled(cannot.is_none(), egui::Button::new("Tune length")).on_hover_text(help);
+        if let Some(why) = cannot {
+            response = response.on_disabled_hover_text(why);
+        }
+        if response.clicked() {
+            self.tune();
+            ui.ctx().request_repaint();
+        }
     }
 
     fn table_ui(&self, ui: &mut Ui) {
@@ -593,12 +640,13 @@ impl AntennaPage {
     fn run_buttons_ui(&mut self, ui: &mut Ui, validation: &Result<(), String>) {
         let (going, fit) = (self.going_3d(), self.fit());
         let is_paused = going.is_some_and(|going| going.is_paused);
+        let is_tuning = going.is_some_and(|going| going.is_optimiser);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if going.is_some() && ui::cancel_button(ui, "Cancel 3D").clicked() {
+            if going.is_some() && ui::cancel_button(ui, if is_tuning { "Cancel tuning" } else { "Cancel 3D" }).clicked() {
                 self.cancel_3d();
             }
             if going.is_none() || is_paused {
-                let label = if is_paused { "Continue 3D" } else { RUN_3D };
+                let label = if is_paused && is_tuning { "Continue" } else if is_paused { "Continue 3D" } else { RUN_3D };
                 let button = ui::filled_button(icon_text(icons::ICON_PLAY_ARROW, label));
                 let help = "Simulate the design as it is now in 3D. It goes on while you look at other tabs.";
                 let mut response = ui.add_enabled(validation.is_ok(), button).on_hover_text(help);
@@ -609,6 +657,9 @@ impl AntennaPage {
                     self.run_3d();
                     ui.ctx().request_repaint();
                 }
+            }
+            if going.is_none() {
+                self.tune_button_ui(ui, validation);
             }
             if fit == Fit::Outdated && going.is_none() {
                 let hover = "Go back to the design that the 3D results are of";

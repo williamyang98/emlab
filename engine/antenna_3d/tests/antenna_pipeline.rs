@@ -3,13 +3,13 @@
 //! needs several runs is checked here.
 
 use antenna_3d::{
-    AntennaConfig, AntennaResults, AntennaSimulation, InvertedFConfig, InvertedFShape, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip,
+    AntennaConfig, AntennaParam, AntennaResults, AntennaSimulation, AntennaTuning, InvertedFConfig, InvertedFShape, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip,
     StraightArm,
-    simulate_antenna,
+    simulate_antenna, tune_antenna,
 };
 use ec_fdtd_3d::{MeshReport, PulsedRun as _, pulsed_run::run_to_completion};
 use gpu_common::tests::get_test_context;
-use rf_math::Complex64;
+use rf_math::{Complex64, SearchDesign as _, SearchStatus};
 
 /// One of each, coarse and with a short run.
 fn small() -> [AntennaConfig; 4] {
@@ -323,4 +323,74 @@ async fn gpu_the_stub_of_a_slot_adds_the_reactance_of_an_open_line() {
             assert!(changed.re.abs() < 0.05 * reference.re, "{changed} changes the resistance of {reference}");
         }
     }
+}
+
+#[test]
+fn every_length_that_is_tried_gives_an_antenna_and_all_else_stays() {
+    for config in small() {
+        let length_m = config.length_m().unwrap();
+        let (shortest, longest) = config.param_bounds(AntennaParam::Length);
+        assert!(shortest < 0.96 * length_m && longest > 1.1 * length_m, "{shortest}..{longest} around {length_m}");
+        for end in [shortest, longest] {
+            let mut other = config.clone();
+            other.set_param(AntennaParam::Length, end);
+            other.validate().unwrap();
+            assert!((other.length_m().unwrap() - end).abs() < 1e-9, "the ends are whole steps");
+            other.set_param(AntennaParam::Length, length_m);
+            assert!((other.length_m().unwrap() - length_m).abs() < 1e-9);
+        }
+        assert_eq!(config.tuning().unwrap().next_config(), Some(config), "it starts with the antenna as it is");
+    }
+    // The board ends 2 mm past the arm
+    let board = InvertedFConfig { board_width_m: 25.0e-3, ..InvertedFConfig::bluetooth() };
+    assert!((AntennaConfig::from(board).param_bounds(AntennaParam::Length).1 - 23.0e-3).abs() < 1e-9);
+    assert!(AntennaConfig::from(InvertedFConfig::ti_cc2430db()).tuning().is_err(), "its sizes are given");
+    let impossible = PatchConfig { epsilon_r: 0.5, ..PatchConfig::rogers_10ghz() };
+    assert!(AntennaConfig::from(impossible).tuning().is_err());
+}
+
+fn print_runs(tuning: &AntennaTuning) {
+    let runs = tuning.points().iter().map(|run| (run.config.length_m().unwrap() * 1e3, run.measured_value * 1e-9));
+    println!("{:?}: {:.3?} mm and GHz", tuning.status(), runs.collect::<Vec<_>>());
+}
+
+/// The short patch is matched better by a mode across its width than by the one along its length, which is the right one.
+#[pollster::test]
+async fn gpu_a_length_is_found_for_the_target() {
+    let ctx = get_test_context().await;
+    let arm = StraightArm::bluetooth();
+    let arm = StraightArm { arm_length_m: 1.15 * arm.arm_length_m, ..arm };
+    let too_long = InvertedFConfig {
+        shape: InvertedFShape::Straight(arm),
+        resolution_m: 1.2e-3,
+        edge_cell_m: 0.4e-3,
+        ..InvertedFConfig::bluetooth()
+    };
+    let patch = PatchConfig { target_hz: 11.5e9, resolution_m: 0.45e-3, ..PatchConfig::rogers_10ghz() };
+    let mut slot = SlotConfig { resolution_m: 1.6e-3, ..SlotConfig::bluetooth() };
+    slot.set_target_hz(2.2e9);
+    for config in [AntennaConfig::from(too_long), patch.into(), slot.into()] {
+        let tuning = tune_antenna(&ctx, config.clone()).await.unwrap();
+        print_runs(&tuning);
+        let (first, best, target_hz) = (&tuning.points()[0], tuning.best().unwrap(), config.target_hz());
+        let off = first.target_error.abs() / target_hz;
+        assert!((0.05..0.15).contains(&off), "it starts {off} off");
+        assert!(best.target_error.abs() < 0.005 * target_hz, "{} Hz off", best.target_error);
+        assert!(tuning.points().len() <= 4);
+        let resonance_hz = best.results.resonance().unwrap().freq_hz;
+        assert_eq!(resonance_hz - target_hz, best.target_error);
+    }
+}
+
+/// The feed of the slot is so far out that the slot can't get much shorter.
+#[pollster::test]
+async fn gpu_a_target_out_of_reach_gives_the_length_that_comes_closest() {
+    let ctx = get_test_context().await;
+    let mut slot = SlotConfig { resolution_m: 1.6e-3, ..SlotConfig::bluetooth() };
+    slot.set_target_hz(3.4e9);
+    let tuning = tune_antenna(&ctx, slot).await.unwrap();
+    print_runs(&tuning);
+    assert!(matches!(tuning.status(), SearchStatus::OutOfBounds { .. }));
+    let best = tuning.best().unwrap();
+    assert!((best.config.length_m().unwrap() - 37.0e-3).abs() < 1e-9 && best.target_error < 0.0);
 }

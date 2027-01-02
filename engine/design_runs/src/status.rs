@@ -67,6 +67,8 @@ impl Status3d {
     pub fn chip(&self) -> (Tone, String) {
         let (tone, text) = match (self.going, self.fdtd) {
             _ if !self.is_valid => (Tone::Fail, "Not possible"),
+            (Some(going), _) if going.is_optimiser && going.is_paused => (Tone::Warn, "Tuning paused"),
+            (Some(going), _) if going.is_optimiser => (Tone::Active, "Tuning in 3D"),
             (Some(going), _) => return going_chip(going),
             _ if self.has_failed => (Tone::Fail, "3D failed"),
             (None, Fit::Missing) => (Tone::Neutral, "Not simulated"),
@@ -134,6 +136,9 @@ mod tests {
         assert_eq!(text(Status3d { fdtd: Fit::Missing, ..good }), "Not simulated");
         let going = Some(Going { fraction: 0.5, is_paused: false, is_optimiser: false });
         assert_eq!(text(Status3d { fdtd: Fit::Outdated, going, ..good }), "3D: 50 %");
+        let tuning = |is_paused| Some(Going { fraction: 0.5, is_paused, is_optimiser: true });
+        assert_eq!(text(Status3d { going: tuning(false), ..good }), "Tuning in 3D");
+        assert_eq!(text(Status3d { going: tuning(true), ..good }), "Tuning paused");
         assert_eq!(text(Status3d { has_failed: true, fdtd: Fit::Outdated, ..good }), "3D failed");
         assert_eq!(text(Status3d { is_valid: false, going, ..good }), "Not possible");
     }

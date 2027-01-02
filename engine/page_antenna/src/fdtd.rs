@@ -32,6 +32,7 @@ impl Solver3d for Antenna3d {
     type Run = AntennaRun;
 
     const RUN_TITLE: &'static str = "Antenna Run";
+    const JOB: &'static str = "the tuning";
 
     fn bake(ctx: &GpuContext, design: &AntennaConfig) -> Result<PulsedBake<AntennaRun>, String> {
         let stream = ctx.stream(Some("antenna_page"));

@@ -146,7 +146,7 @@ impl<S: Solver3d> Lazy3d<S> {
         let changes = |from| short_list(&S::changes(from, design, unit));
         if let Some((driver, going)) = self.driver().and_then(|driver| Some((driver, driver.going()?))) {
             let other = if going.is_optimiser {
-                Some("the optimiser".to_owned())
+                Some(S::JOB.to_owned())
             } else if S::gives_the_same(driver.live_design(), design) {
                 None
             } else {

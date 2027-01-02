@@ -13,6 +13,8 @@ pub const SPHERE_N_PHI: usize = 97;
 
 /// S11 isn't shown below this (dB).
 const S11_FLOOR_DB: f64 = -45.0;
+/// How much S11 has to rise again after a dip (dB). Less can be a ripple of the run.
+const MIN_DIP_DB: f64 = 0.3;
 /// An antenna is matched where its S11 is below this (dB).
 const MATCHED_DB: f64 = -10.0;
 /// Largest distance between the frequencies, as a part of the resonance. Even a narrow band is some 2 % wide.
@@ -59,6 +61,8 @@ pub struct AntennaResults {
     pub s11_drift: Option<f64>,
     /// At the recorded frequency nearest to the resonance. `None` until it has been evaluated at the end of a run.
     pub far_field: Option<AntennaFarField>,
+    /// See [`AntennaConfig::resonance_range_hz`].
+    pub resonance_range_hz: (f64, f64),
 }
 
 impl AntennaResults {
@@ -84,7 +88,8 @@ impl AntennaResults {
             let (_, before, _) = match_at_port(config, mesh.dt_s, &voltage, &current);
             s11.iter().zip(&before).map(|(a, b)| (a - b).norm()).fold(0.0, f64::max)
         });
-        Self { mesh, complete, port_voltage_v, port_current_a, freqs_hz, s11, z_in_ohms, s11_drift, far_field }
+        let resonance_range_hz = config.resonance_range_hz();
+        Self { mesh, complete, port_voltage_v, port_current_a, freqs_hz, s11, z_in_ohms, s11_drift, far_field, resonance_range_hz }
     }
 
     /// Whether the antenna had died down at the end of the run. If not, it resonates more sharply than the results say, and
@@ -107,13 +112,15 @@ impl AntennaResults {
         self.s11.iter().map(|s| (20.0 * s.norm().max(1e-12).log10()).max(S11_FLOOR_DB)).collect()
     }
 
-    /// The lowest point of S11. `None` at the start of a run.
+    /// The lowest point of S11 in [`Self::resonance_range_hz`]. `None` at the start of a run.
     pub fn resonance(&self) -> Option<Resonance> {
         let s11_db = self.s11_db();
-        let (at, &lowest_db) = s11_db.iter().enumerate().min_by(|(_, a), (_, b)| a.total_cmp(b))?;
+        let (from, to) = self.resonance_range_hz;
+        let first = self.freqs_hz.partition_point(|f| *f < from);
+        let at = first + dip(&s11_db[first..self.freqs_hz.partition_point(|f| *f <= to)])?;
         Some(Resonance {
             freq_hz: self.freqs_hz[at],
-            s11_db: lowest_db,
+            s11_db: s11_db[at],
             band_hz: matched_band_hz(&self.freqs_hz, &s11_db, at),
         })
     }
@@ -176,6 +183,21 @@ fn match_at_port(
         z_in.push(if i.norm() > 1e-30 { v / i } else { Complex64::new(f64::INFINITY, 0.0) });
     }
     (freqs, s11, z_in)
+}
+
+/// Where `s11_db` is lowest. At an end it may only fall towards the resonance of something else, so a real dip goes first.
+fn dip(s11_db: &[f64]) -> Option<usize> {
+    let lowest = |indices: &mut dyn Iterator<Item = usize>| indices.min_by(|&a, &b| s11_db[a].total_cmp(&s11_db[b]));
+    let (last, at) = (s11_db.len().checked_sub(1)?, lowest(&mut (0..s11_db.len()))?);
+    if at != 0 && at != last {
+        return Some(at);
+    }
+    let is_dip = |&i: &usize| {
+        let to_end = if at == 0 { &s11_db[..i] } else { &s11_db[i..] };
+        let highest = to_end.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        s11_db[i] <= s11_db[i - 1] && s11_db[i] <= s11_db[i + 1] && highest > s11_db[i] + MIN_DIP_DB
+    };
+    lowest(&mut (1..last).filter(is_dip)).or(Some(at))
 }
 
 /// The ends of the band around `at` in which `s11_db` is below -10 dB.
@@ -265,6 +287,15 @@ mod tests {
         assert_eq!(worst(2.0, 2.0), Some(-40.0));
         assert_eq!([worst(0.5, 2.0), worst(2.0, 3.5), worst(3.0, 1.0)], [None; 3]);
         assert_eq!(worst_between(&[], &[], 1.0, 2.0), None, "nothing is measured yet");
+    }
+
+    #[test]
+    fn a_real_dip_goes_before_the_end_of_the_range() {
+        assert_eq!(dip(&[-1.0, -3.0, -9.0, -2.0, -1.0]), Some(2));
+        assert_eq!(dip(&[-1.0, -3.0, -1.0, -5.0, -9.0]), Some(1), "it only falls towards something else");
+        assert_eq!(dip(&[-9.0, -5.0, -1.0, -3.0, -1.0]), Some(3));
+        assert_eq!(dip(&[-1.0, -2.1, -2.0, -5.0, -9.0]), Some(4), "a ripple is no dip");
+        assert_eq!((dip(&[]), dip(&[-1.0])), (None, Some(0)));
     }
 
     #[test]

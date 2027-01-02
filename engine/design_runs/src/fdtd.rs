@@ -26,6 +26,8 @@ pub trait Solver3d: 'static {
 
     /// The name of the tab beside the fields, with the checks of the run.
     const RUN_TITLE: &'static str;
+    /// What runs other designs than the page's, in a sentence. See [`FdtdDriver::begin_job`].
+    const JOB: &'static str = "the optimiser";
 
     /// The simulation of `design` at step 0, with what the workbench shows of it.
     fn bake(ctx: &GpuContext, design: &Self::Design) -> Result<PulsedBake<Self::Run>, String>;
@@ -63,7 +65,7 @@ pub struct Going {
     /// From 0 to 1.
     pub fraction: f32,
     pub is_paused: bool,
-    /// It is one of the runs of the optimiser.
+    /// It is one of the runs of a [job](FdtdDriver::begin_job), such as the optimiser.
     pub is_optimiser: bool,
 }
 
@@ -393,7 +395,7 @@ impl<S: Solver3d> WorkbenchPage for FdtdDriver<S> {
                 if !changes.is_empty() {
                     let changes = changes.join(", ");
                     let text = if self.is_live_of_job {
-                        format!("Fields of a run of the optimiser. Your design differs: {changes}.")
+                        format!("Fields of a run of {}. Your design differs: {changes}.", S::JOB)
                     } else {
                         format!("Fields of the design before: {changes}. Start runs the new one.")
                     };

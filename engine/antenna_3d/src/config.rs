@@ -100,6 +100,18 @@ impl AntennaConfig {
         }
     }
 
+    /// Where its resonance is looked for. The formula of a patch is good enough to leave out its other modes, such as the
+    /// ones across its width, which can be matched better.
+    pub fn resonance_range_hz(&self) -> (f64, f64) {
+        match self {
+            Self::Patch(config) => {
+                let estimate = config.estimated_resonance_hz();
+                (0.8 * estimate, 1.2 * estimate)
+            }
+            Self::InvertedF(_) | Self::Slot(_) => self.band_hz(),
+        }
+    }
+
     /// The frequencies S11 is given for.
     pub fn band_hz(&self) -> (f64, f64) {
         match self {

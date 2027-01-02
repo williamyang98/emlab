@@ -274,6 +274,18 @@ impl WeightedBinarySearch {
         }
     }
 
+    /// From the last run at `(x, y)` past the target, on the line through the last two runs. Further than any bound if the
+    /// target can't be reached like that, which then shows at the bound.
+    fn further_along(&self, x: f64, y: f64) -> f64 {
+        let before = self.evals.iter().rev().find(|(other, _)| *other != x);
+        let step = before.map_or(f64::NAN, |&(x0, y0)| 1.5 * (self.target_value - y) * (x - x0) / (y - y0));
+        let goes_on = before.is_some_and(|&(x0, _)| step * (x - x0) > 0.0);
+        if step.is_finite() && goes_on {
+            return x + step;
+        }
+        if self.lo.is_some() { f64::INFINITY } else { f64::NEG_INFINITY }
+    }
+
     fn compute_next_x(&mut self) -> Option<f64> {
         if self.monotonicity == Monotonicity::AutoDetect {
             let (x0, _) = self.evals[0];
@@ -325,7 +337,7 @@ impl WeightedBinarySearch {
                     }
                 }
                 if self.same_side_streak >= 2 {
-                    return Some(self.bounds.1);
+                    return Some(self.further_along(lx, ly).min(self.bounds.1));
                 }
                 let next = interpolate_domain(lx, self.bounds.1, 0.55, self.space);
                 if (self.bounds.1 - next).abs() <= self.min_param_step {
@@ -345,7 +357,7 @@ impl WeightedBinarySearch {
                     }
                 }
                 if self.same_side_streak >= 2 {
-                    return Some(self.bounds.0);
+                    return Some(self.further_along(hx, hy).max(self.bounds.0));
                 }
                 let next = interpolate_domain(self.bounds.0, hx, 0.45, self.space);
                 if (next - self.bounds.0).abs() <= self.min_param_step {
@@ -404,6 +416,24 @@ mod tests {
         }
         assert!(matches!(s.status(), SearchStatus::Converged { .. }));
         assert!(evals <= 6, "expected fast convergence, took {evals} evals");
+    }
+
+    /// The slope that it starts with is three times too steep, so the second run falls short.
+    #[test]
+    fn a_short_second_step_goes_on_from_there_and_not_to_the_end_of_the_range() {
+        for (target, trend) in [(2.2, Monotonicity::Decreasing), (2.75, Monotonicity::Decreasing)] {
+            let f = |x: f64| 2.45 * x.powf(-0.5);
+            let space = DomainSpace::Log;
+            let mut s =
+                WeightedBinarySearch::new((0.5, 2.0), target, 0.01, 1e-6, 8, trend, space, Some(1.0), Some(-3.7)).unwrap();
+            let mut tried = Vec::new();
+            while let Some(x) = s.next_candidate() {
+                tried.push(x);
+                s.record(x, f(x));
+            }
+            assert!(matches!(s.status(), SearchStatus::Converged { .. }), "{:?}", s.status());
+            assert!(tried.len() <= 5 && tried.iter().all(|x| (0.6..1.6).contains(x)), "{tried:?}");
+        }
     }
 
     #[test]

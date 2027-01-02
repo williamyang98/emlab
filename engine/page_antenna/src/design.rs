@@ -14,6 +14,14 @@ pub enum AntennaKind {
 }
 
 impl AntennaKind {
+    pub fn of(config: &AntennaConfig) -> Self {
+        match config {
+            AntennaConfig::Patch(_) => Self::Patch,
+            AntennaConfig::InvertedF(_) => Self::InvertedF,
+            AntennaConfig::Slot(_) => Self::Slot,
+        }
+    }
+
     pub const ALL: [Self; 4] = [Self::InvertedF, Self::Patch, Self::Slot, Self::Array];
 
     pub fn name(self) -> &'static str {
@@ -63,7 +71,12 @@ impl Default for AntennaDesign {
 impl AntennaDesign {
     /// The antenna that is shown, unless it is the array.
     pub fn single(&self) -> Option<AntennaConfig> {
-        match self.kind {
+        self.single_of(self.kind)
+    }
+
+    /// The antenna of `kind`, also while another one is shown. `None` for the array.
+    pub fn single_of(&self, kind: AntennaKind) -> Option<AntennaConfig> {
+        match kind {
             AntennaKind::Patch => Some(self.patch.clone().into()),
             AntennaKind::InvertedF => Some(self.inverted_f.clone().into()),
             AntennaKind::Slot => Some(self.slot.clone().into()),

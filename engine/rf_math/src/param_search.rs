@@ -186,10 +186,26 @@ pub struct ParamSearch<D: SearchDesign> {
 impl<D: SearchDesign> ParamSearch<D> {
     /// Starts at the answer of the design's formula, or at the value in `base` if there is none.
     pub fn new(base: &D, spec: SpecOf<D>) -> Result<Self, String> {
+        let estimate = SearchEstimate::solve(base, &spec);
+        Self::starting_with(base, spec, estimate, estimate.and_then(|e| e.slope))
+    }
+
+    /// Starts at the value in `base`, for a design without a formula. `slope` is about how much the target changes per
+    /// unit of the parameter, and only matters for the second run. It is best a bit too flat, as that run then goes past
+    /// the target, and the answer is between the two.
+    pub fn from_base(base: &D, spec: SpecOf<D>, slope: f64) -> Result<Self, String> {
+        Self::starting_with(base, spec, None, Some(slope))
+    }
+
+    fn starting_with(
+        base: &D,
+        spec: SpecOf<D>,
+        estimate: Option<SearchEstimate>,
+        slope: Option<f64>,
+    ) -> Result<Self, String> {
         let start = base
             .param_value(spec.param)
             .ok_or_else(|| format!("this design has no {:?}", spec.param))?;
-        let estimate = SearchEstimate::solve(base, &spec);
         let engine = WeightedBinarySearch::new(
             spec.bounds,
             spec.target_value,
@@ -199,7 +215,7 @@ impl<D: SearchDesign> ParamSearch<D> {
             spec.trend,
             domain_space::<D>(spec.param),
             Some(estimate.map_or(start, |e| e.param_value)),
-            estimate.and_then(|e| e.slope),
+            slope,
         )?;
         Ok(Self {
             base: base.clone(),

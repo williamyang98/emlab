@@ -1,14 +1,11 @@
 # Antennas
 
 The Antenna page (`engine/page_antenna`) has a patch, an inverted-F, a slot and a phased array. The first three are designs of
-`engine/antenna_3d`: an `AntennaConfig` in, S11 and the far field out. Still missing is help with getting an antenna to where it
-should be.
+`engine/antenna_3d`: an `AntennaConfig` in, S11 and the far field out. "Tune length" changes the length until the antenna resonates
+at the target. Still missing are the losses, an antenna that takes less room, and Python.
 
 ## Step E: extras
 
-- **Tune to a frequency.** A button that changes the length until the antenna resonates at the target. The resonance follows the length closely, so a few
-  runs should do. Where: `ParamSearch` in `rf_math` searches for one size. Done when an inverted-F that is 10 % off gets to
-  within 0.5 % of its target.
 - **Gain and efficiency.** A small antenna on FR4 turns part of its power into heat, which the directivity doesn't show. The solver has the loss of
   dielectrics and copper, and the power that arrives in the far field. Where: `FarFieldResult::realized_gain_dbi` in `ec_fdtd_3d/src/ntff.rs`, which
   nothing but Python calls, and `PatchConfig::build`, which has no loss. The inverted-F and the slot have that of their board. Done when the results have both, and the efficiency of an antenna without loss is 100 % to within 3 %.

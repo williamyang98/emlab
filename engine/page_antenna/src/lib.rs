@@ -2,6 +2,7 @@
 //! a patch, an inverted-F, a slot or a phased array of patches.
 //!
 //! 3D runs when it is asked to, and goes on whichever tab shows. A single antenna is driven with a pulse, once ([`fdtd`]). An array is driven with a sine, so that its beam can be steered while it runs ([`mod@array`]).
+//! The length of a single antenna can be tuned to the target, in a few runs ([`tuner`]).
 
 pub mod array;
 mod calculator;
@@ -10,6 +11,7 @@ pub mod drawing;
 pub mod fdtd;
 mod measurements;
 mod plots;
+pub mod tuner;
 
 use antenna_3d::{AntennaConfig, AntennaResults};
 use design_runs::{Fit, Going, Lazy3d, LazyShell, Status3d, short_list};
@@ -29,6 +31,7 @@ use design::{AntennaDesign, AntennaKind, array_changes, single_changes};
 use drawing::Drawing;
 use fdtd::{Antenna3d, FdtdDriver};
 use measurements::MeasurementsState;
+use tuner::Tuner;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -71,6 +74,7 @@ pub struct AntennaPage {
     drawing: Option<Drawing>,
     /// The run of a single antenna.
     single: Lazy3d<Antenna3d>,
+    tuner: Tuner,
     array: LazyShell<ArrayDriver>,
     /// Why there is no [`Self::array`], and for which design.
     array_error: Option<(PhasedArrayConfig, String)>,
@@ -89,6 +93,7 @@ impl AntennaPage {
             marked: None,
             drawing: None,
             single: Lazy3d::new(render_state),
+            tuner: Tuner::default(),
             array: LazyShell::new(render_state),
             array_error: None,
             measurements: MeasurementsState::default(),
@@ -163,6 +168,29 @@ impl AntennaPage {
             }
         } else if let Some(driver) = self.need_single() {
             driver.set_running(true);
+        }
+    }
+
+    /// Starts to change the length until the antenna resonates at the target. Not for an array.
+    pub fn tune(&mut self) {
+        let Some(config) = self.design.single() else { return };
+        if let Some(driver) = self.single.need(&config, self.unit) {
+            self.tuner.start(driver, config);
+        }
+    }
+
+    pub fn tuner(&self) -> &Tuner {
+        &self.tuner
+    }
+
+    /// Goes on with the tuning. The antenna that it finds replaces the one that it started from, also if another kind is
+    /// shown by now.
+    fn advance_tuner(&mut self) {
+        let Some(driver) = self.single.driver_mut() else { return };
+        if let Some(tuned) = self.tuner.advance(driver, &self.design) {
+            let shown = self.design.kind;
+            self.design.set_single(tuned);
+            self.design.kind = shown;
         }
     }
 
@@ -334,6 +362,7 @@ impl AntennaPage {
         if !shows_single {
             self.single.advance(&ctx);
         }
+        self.advance_tuner();
         let picked = if shows_array {
             let picked = self.array.workbench_ui(ui, parts, render_state);
             // It can be steered there too

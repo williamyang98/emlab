@@ -138,6 +138,14 @@ impl PatchConfig {
             .unwrap_or(50.0)
     }
 
+    /// Raises the highest frequency if the patch that resonates at the target needs it, as the band of S11 is around the
+    /// resonance and not the target.
+    pub(crate) fn make_room_for_target(&mut self) {
+        if self.f_max_hz < 1.47 * self.target_hz {
+            self.f_max_hz = 1.6 * self.target_hz;
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         all_positive(&[
             ("The target frequency", self.target_hz),

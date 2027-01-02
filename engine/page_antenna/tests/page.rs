@@ -131,6 +131,57 @@ fn gpu_a_slot_is_simulated_and_its_feed_can_be_moved() {
 }
 
 #[test]
+fn gpu_the_length_is_tuned_for_the_target_and_an_edit_ends_it() {
+    let mut h = harness(AntennaKind::Patch);
+    let first = h.state().design().patch.clone();
+    h.state_mut().design_mut().set_target_hz(10.0e9);
+    click(&mut h, "Tune length");
+    assert_eq!(chip(&h), "Tuning in 3D");
+    step_until(&mut h, "tuned", |page| !page.tuner().is_running());
+    let tuned = h.state().design().patch.clone();
+    assert!(tuned.patch_length_m > 1.03 * first.patch_length_m, "{}", tuned.patch_length_m);
+    assert_eq!((tuned.target_hz, tuned.patch_width_m), (10.0e9, first.patch_width_m));
+    // Its last results are those of the design, so there is nothing to run again
+    assert_eq!(chip(&h), "Up to date");
+    assert!(shows(&h, "L 9.00 mm →"), "{:?}", h.state().tuner().outcome());
+    let found = h.state().tuner().outcome().unwrap().found.clone().unwrap();
+    assert!(found.is_reached && (found.resonance_hz / 10.0e9 - 1.0).abs() < 0.005, "{found:?}");
+
+    // What is known isn't simulated again
+    click(&mut h, "Tune length");
+    assert_eq!(chip(&h), "Up to date");
+    assert!(shows(&h, "L stays at"));
+
+    // An edit ends it, and so does the button
+    for is_edited in [true, false] {
+        h.state_mut().design_mut().set_target_hz(if is_edited { 10.8e9 } else { 9.3e9 });
+        click(&mut h, "Tune length");
+        assert!(h.state().tuner().is_running());
+        // Another kind can be looked at meanwhile
+        h.state_mut().design_mut().kind = AntennaKind::Slot;
+        h.run_steps(3);
+        h.state_mut().design_mut().kind = AntennaKind::Patch;
+        h.run_steps(3);
+        assert!(h.state().tuner().is_running());
+        if is_edited {
+            h.state_mut().design_mut().patch.patch_width_m = 11.0e-3;
+            h.run_steps(3);
+        } else {
+            click(&mut h, "Cancel tuning");
+        }
+        assert!(!h.state().tuner().is_running() && h.state().going_3d().is_none(), "{}", chip(&h));
+        assert_eq!(h.state().design().patch.patch_length_m, tuned.patch_length_m);
+    }
+
+    // A published antenna stays as it is
+    let design = h.state_mut().design_mut();
+    design.kind = AntennaKind::InvertedF;
+    design.set_shape(antenna_3d::InvertedFShape::TiSwru120);
+    click(&mut h, "Tune length");
+    assert!(!h.state().tuner().is_running() && h.state().going_3d().is_none());
+}
+
+#[test]
 fn gpu_a_run_that_was_too_short_says_so() {
     let mut h = harness(AntennaKind::InvertedF);
     h.state_mut().design_mut().inverted_f.run_duration_s = 1.0e-9;
