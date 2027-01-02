@@ -1,18 +1,27 @@
 //! The antennas from their config to their results: the meshes on the CPU, and the runs on the GPU. What the results should
-//! be is checked by the scenarios `antenna/patch_10ghz` and `antenna/inverted_f_2_4ghz`.
+//! be is checked by the scenarios `antenna/patch_10ghz`, `antenna/inverted_f_2_4ghz` and `antenna/slot_10ghz`. Only what
+//! needs several runs is checked here.
 
 use antenna_3d::{
-    AntennaConfig, AntennaResults, AntennaSimulation, InvertedFConfig, InvertedFShape, PatchConfig, StraightArm,
+    AntennaConfig, AntennaResults, AntennaSimulation, InvertedFConfig, InvertedFShape, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip,
+    StraightArm,
     simulate_antenna,
 };
 use ec_fdtd_3d::{MeshReport, PulsedRun as _, pulsed_run::run_to_completion};
 use gpu_common::tests::get_test_context;
+use rf_math::Complex64;
 
-/// Both, coarse and with a short run.
-fn small() -> [AntennaConfig; 2] {
+/// One of each, coarse and with a short run.
+fn small() -> [AntennaConfig; 4] {
     let patch = PatchConfig { resolution_m: 0.45e-3, run_duration_s: 0.4e-9, ..PatchConfig::rogers_10ghz() };
     let inverted_f = InvertedFConfig { resolution_m: 1.5e-3, run_duration_s: 1.5e-9, ..InvertedFConfig::bluetooth() };
-    [patch.into(), inverted_f.into()]
+    let slot = SlotConfig { resolution_m: 1.6e-3, run_duration_s: 1.5e-9, ..SlotConfig::bluetooth() };
+    let plate = SlotConfig { resolution_m: 0.7e-3, run_duration_s: 0.4e-9, ..SlotConfig::bare_plate_10ghz() };
+    [patch.into(), inverted_f.into(), slot.into(), plate.into()]
+}
+
+fn with_trace(slot: &SlotConfig, line: SlotMicrostrip) -> SlotConfig {
+    SlotConfig { feed: SlotFeed::Microstrip(line), ..slot.clone() }
 }
 
 #[test]
@@ -54,6 +63,42 @@ fn impossible_inverted_fs_are_refused() {
     let mut other = good;
     other.set_target_hz(5.5e9);
     other.validate().unwrap();
+}
+
+#[test]
+fn impossible_slots_are_refused() {
+    SlotConfig::bare_plate_10ghz().validate().unwrap();
+    let good = SlotConfig::bluetooth();
+    good.validate().unwrap();
+    let line = SlotMicrostrip::bluetooth();
+    with_trace(&good, SlotMicrostrip { feed_offset_m: -line.feed_offset_m, ..line }).validate().unwrap();
+    for bad in [
+        SlotConfig { slot_width_m: good.slot_length_m, ..good.clone() },
+        SlotConfig { slot_length_m: f64::NAN, ..good.clone() },
+        SlotConfig { ground_beside_m: 2.5e-3, ..good.clone() },
+        SlotConfig { f_max_hz: good.target_hz, ..good.clone() },
+        with_trace(&good, SlotMicrostrip { feed_offset_m: 0.5 * good.slot_length_m, ..line }),
+        with_trace(&good, SlotMicrostrip { feed_offset_m: f64::NAN, ..line }),
+        with_trace(&good, SlotMicrostrip { stub_length_m: 0.4 * good.slot_width_m, ..line }),
+        with_trace(&good, SlotMicrostrip { stub_length_m: 1.1 * good.ground_beside_m, ..line }),
+        with_trace(&good, SlotMicrostrip { epsilon_r: 0.9, ..line }),
+        with_trace(&good, SlotMicrostrip { loss_tangent: -0.01, ..line }),
+    ] {
+        assert!(bad.validate().is_err() && bad.build().is_err(), "{bad:?}");
+    }
+    let mut other = good;
+    other.set_target_hz(5.5e9);
+    other.validate().unwrap();
+}
+
+#[test]
+fn slots_mesh_without_a_violation() {
+    for config in [SlotConfig::bluetooth(), SlotConfig::bare_plate_10ghz()] {
+        let (_, discrete, report) = config.mesh().unwrap();
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
+        let lumped = usize::from(config.feed == SlotFeed::Direct);
+        assert_eq!((discrete.ports.len(), discrete.line_ports.len()), (lumped, 1 - lumped));
+    }
 }
 
 #[test]
@@ -168,6 +213,7 @@ async fn gpu_a_run_says_if_it_was_too_short() {
     for config in [
         AntennaConfig::from(PatchConfig { run_duration_s: 0.71e-9, ..patch }),
         InvertedFConfig { run_duration_s: 1.5e-9, ..inverted_f }.into(),
+        SlotConfig { run_duration_s: 1.5e-9, ..SlotConfig::bluetooth() }.into(),
     ] {
         let results = simulate_antenna(&ctx, config).await.unwrap();
         println!("drift {:?}", results.s11_drift);
@@ -179,11 +225,14 @@ async fn gpu_a_run_says_if_it_was_too_short() {
 async fn gpu_the_default_runs_are_long_enough() {
     let ctx = get_test_context().await;
     let (patch, inverted_f) = (PatchConfig::rogers_10ghz(), InvertedFConfig::bluetooth());
-    let longer: [AntennaConfig; 2] = [
+    let (slot, plate) = (SlotConfig::bluetooth(), SlotConfig::bare_plate_10ghz());
+    let longer: [AntennaConfig; 4] = [
         PatchConfig { run_duration_s: 1.5 * patch.run_duration_s, ..patch.clone() }.into(),
         InvertedFConfig { run_duration_s: 1.5 * inverted_f.run_duration_s, ..inverted_f.clone() }.into(),
+        SlotConfig { run_duration_s: 1.5 * slot.run_duration_s, ..slot.clone() }.into(),
+        SlotConfig { run_duration_s: 1.5 * plate.run_duration_s, ..plate.clone() }.into(),
     ];
-    for (config, longer) in [patch.into(), inverted_f.into()].into_iter().zip(longer) {
+    for (config, longer) in [patch.into(), inverted_f.into(), slot.into(), plate.into()].into_iter().zip(longer) {
         let mut bands = Vec::new();
         for config in [config, longer] {
             let results = simulate_antenna(&ctx, config).await.unwrap();
@@ -211,4 +260,67 @@ async fn gpu_the_default_inverted_f_covers_bluetooth_and_a_longer_arm_resonates_
     let longer = simulate_antenna(&ctx, longer).await.unwrap();
     let moved = longer.resonance().unwrap().freq_hz / results.resonance().unwrap().freq_hz;
     assert!((0.85..0.97).contains(&moved), "{moved}");
+}
+
+/// The field of a slot is partly in the board and partly in air, so its resonance lies between that in air and that with a
+/// board that fills all of one side.
+#[pollster::test]
+async fn gpu_the_default_slot_covers_bluetooth_and_a_longer_one_resonates_lower() {
+    let ctx = get_test_context().await;
+    let config = SlotConfig::bluetooth();
+    let results = simulate_antenna(&ctx, config.clone()).await.unwrap();
+    let worst = results.worst_s11_db(2.4e9, 2.4835e9).unwrap();
+    let far_field = results.far_field.as_ref().unwrap();
+    println!("{:?}, {worst} dB, {} dBi, {} dB", results.resonance(), far_field.peak_dbi(), far_field.front_to_back_db());
+    assert!(worst < -12.0, "{worst} dB");
+    assert!(far_field.front_to_back_db().abs() < 1.5, "it radiates to both sides");
+
+    let resonance_hz = results.resonance().unwrap().freq_hz;
+    let in_air = config.half_wave_hz();
+    let half_full = in_air / (0.5 * (SlotMicrostrip::bluetooth().epsilon_r + 1.0)).sqrt();
+    assert!((half_full..in_air).contains(&resonance_hz), "{resonance_hz} is not in {half_full}..{in_air}");
+
+    let longer = SlotConfig { slot_length_m: 1.1 * config.slot_length_m, ..config };
+    let longer = simulate_antenna(&ctx, longer).await.unwrap();
+    let moved = longer.resonance().unwrap().freq_hz / resonance_hz;
+    assert!((0.85..0.97).contains(&moved), "{moved}");
+}
+
+/// For the trace, the slot and the stub behind it are in series. So another stub must change only the reactance, by as
+/// much as the formula of a line with an open end says, and leave the resistance alone.
+#[pollster::test]
+async fn gpu_the_stub_of_a_slot_adds_the_reactance_of_an_open_line() {
+    let ctx = get_test_context().await;
+    let line = SlotMicrostrip { loss_tangent: 0.0, ..SlotMicrostrip::bluetooth() };
+    let feed = line.feed_line().unwrap();
+    let z0 = Complex64::from(feed.z0_ohms);
+    let beta = |f: f64| std::f64::consts::TAU * f / feed.phase_velocity_m_s;
+    let (lengths, freqs) = ([10.0e-3, 17.0e-3, 22.0e-3], [2.2e9, 2.44e9, 2.7e9]);
+
+    // What the trace sees where it crosses the middle of the slot, for each stub and frequency
+    let mut seen = Vec::new();
+    for stub_length_m in lengths {
+        let config = with_trace(&SlotConfig::bluetooth(), SlotMicrostrip { stub_length_m, ..line });
+        let from_port = config.slot_center_m()[1] - config.port_center_m()[1];
+        let results = simulate_antenna(&ctx, config).await.unwrap();
+        seen.push(freqs.map(|f| {
+            let z = results.match_at(f).unwrap().1;
+            let gamma = (z - z0) / (z + z0) * Complex64::from_polar(1.0, 2.0 * beta(f) * from_port);
+            z0 * (1.0 + gamma) / (1.0 - gamma)
+        }));
+    }
+    for (i, f) in freqs.into_iter().enumerate() {
+        let stub_ohms = |length: f64| -feed.z0_ohms / (beta(f) * length).tan();
+        let reference = seen[1][i];
+        for k in [0, 2] {
+            let changed = seen[k][i] - reference;
+            let expected = stub_ohms(lengths[k]) - stub_ohms(lengths[1]);
+            println!(
+                "{:.2} GHz, {:.0} mm: {changed:.1} Ω, by formula {expected:.1}j Ω (the slot has {:.0} Ω)",
+                f * 1e-9, lengths[k] * 1e3, reference.re
+            );
+            assert!((changed.im - expected).abs() < 0.2 * expected.abs(), "{changed} instead of {expected}j");
+            assert!(changed.re.abs() < 0.05 * reference.re, "{changed} changes the resistance of {reference}");
+        }
+    }
 }

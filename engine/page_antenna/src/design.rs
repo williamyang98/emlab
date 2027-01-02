@@ -1,6 +1,6 @@
 //! What the page edits: one antenna of each kind, and which of them is shown.
 
-use antenna_3d::{AntennaConfig, InvertedFConfig, InvertedFShape, PatchConfig, StraightArm};
+use antenna_3d::{AntennaConfig, InvertedFConfig, InvertedFShape, PatchConfig, SlotConfig, SlotFeed, SlotMicrostrip, StraightArm};
 use pcb_stackup::LengthUnit;
 use phased_array_3d::{ArrayTaper, PhasedArrayConfig};
 
@@ -9,16 +9,18 @@ pub enum AntennaKind {
     Patch,
     #[default]
     InvertedF,
+    Slot,
     Array,
 }
 
 impl AntennaKind {
-    pub const ALL: [Self; 3] = [Self::InvertedF, Self::Patch, Self::Array];
+    pub const ALL: [Self; 4] = [Self::InvertedF, Self::Patch, Self::Slot, Self::Array];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Patch => "Patch",
             Self::InvertedF => "Inverted-F",
+            Self::Slot => "Slot",
             Self::Array => "Phased array",
         }
     }
@@ -27,6 +29,7 @@ impl AntennaKind {
         match self {
             Self::Patch => "A rectangle over a ground plane. It radiates away from the board, in a narrow band",
             Self::InvertedF => "A trace at the end of a board, such as for Bluetooth. It is small, and radiates all around",
+            Self::Slot => "A slot in the ground of a board, which a trace on the other side crosses. It radiates to both sides",
             Self::Array => "A grid of patches, whose beam is steered by the phase of each",
         }
     }
@@ -40,6 +43,7 @@ pub struct AntennaDesign {
     pub inverted_f: InvertedFConfig,
     /// The sizes of the straight inverted-F while another shape is picked.
     pub straight_arm: StraightArm,
+    pub slot: SlotConfig,
     pub array: PhasedArrayConfig,
 }
 
@@ -50,6 +54,7 @@ impl Default for AntennaDesign {
             patch: PatchConfig::rogers_10ghz(),
             inverted_f: InvertedFConfig::bluetooth(),
             straight_arm: StraightArm::bluetooth(),
+            slot: SlotConfig::bluetooth(),
             array: PhasedArrayConfig::broadside_4x4(),
         }
     }
@@ -61,6 +66,7 @@ impl AntennaDesign {
         match self.kind {
             AntennaKind::Patch => Some(self.patch.clone().into()),
             AntennaKind::InvertedF => Some(self.inverted_f.clone().into()),
+            AntennaKind::Slot => Some(self.slot.clone().into()),
             AntennaKind::Array => None,
         }
     }
@@ -73,6 +79,7 @@ impl AntennaDesign {
                 self.set_shape(config.shape);
                 (self.kind, self.inverted_f) = (AntennaKind::InvertedF, config);
             }
+            AntennaConfig::Slot(config) => (self.kind, self.slot) = (AntennaKind::Slot, config),
         }
     }
 
@@ -106,6 +113,7 @@ impl AntennaDesign {
         match self.kind {
             AntennaKind::Patch => self.patch.target_hz = target_hz,
             AntennaKind::InvertedF => self.inverted_f.set_target_hz(target_hz),
+            AntennaKind::Slot => self.slot.set_target_hz(target_hz),
             AntennaKind::Array => self.array.freq_hz = target_hz,
         }
     }
@@ -115,6 +123,7 @@ impl AntennaDesign {
         match self.kind {
             AntennaKind::Patch => self.patch.run_duration_s *= 2.0,
             AntennaKind::InvertedF => self.inverted_f.run_duration_s *= 2.0,
+            AntennaKind::Slot => self.slot.run_duration_s *= 2.0,
             AntennaKind::Array => {}
         }
     }
@@ -141,6 +150,7 @@ impl Setup {
         vec![
             single("Inverted-F for Bluetooth", InvertedFConfig::bluetooth().into()),
             single("Inverted-F of TI, SWRU120", InvertedFConfig::ti_cc2430db().into()),
+            single("Slot for Bluetooth", SlotConfig::bluetooth().into()),
             single("Patch for 10.7 GHz", PatchConfig::rogers_10ghz().into()),
             array("Array of 4 × 4, straight up", PhasedArrayConfig::broadside_4x4()),
             array("Array of 4 × 4, steered", PhasedArrayConfig::steered_30_45_4x4()),
@@ -215,6 +225,26 @@ pub const INVERTED_F_BOARD_SIZES: &[Size<InvertedFConfig>] = &[
     Size { label: "Gap at the end", symbol: "Ge", help: "Between the arm and the end of the board.", range_m: (0.1 * MM, 50.0 * MM), of: |c| &mut c.end_gap_m },
 ];
 
+pub const SLOT_SIZES: &[Size<SlotConfig>] = &[
+    Size { label: "Length", symbol: "L", help: "Of the slot, across the feed. A longer slot resonates lower.", range_m: (2.0 * MM, 300.0 * MM), of: |c| &mut c.slot_length_m },
+    Size { label: "Width", symbol: "W", help: "Of the slot, along the feed. Wider is a wider band.", range_m: (0.1 * MM, 30.0 * MM), of: |c| &mut c.slot_width_m },
+];
+
+pub const SLOT_FEED_SIZES: &[Size<SlotMicrostrip>] = &[
+    Size { label: "Feed offset", symbol: "O", help: "From the middle of the slot to the feed. Further out lowers the impedance at the resonance.", range_m: (0.0, 150.0 * MM), of: |c| &mut c.feed_offset_m },
+    Size { label: "Stub length", symbol: "Ls", help: "From the middle of the slot to the open end of the feed. About a quarter of a wavelength cancels the reactance.", range_m: (0.1 * MM, 150.0 * MM), of: |c| &mut c.stub_length_m },
+    Size { label: "Feed width", symbol: "Wf", help: "It sets the impedance of the feed line.", range_m: (0.1 * MM, 15.0 * MM), of: |c| &mut c.feed_width_m },
+];
+
+pub const SLOT_LAYER_SIZES: &[Size<SlotMicrostrip>] = &[
+    Size { label: "Thickness", symbol: "h", help: "Of the board, between the feed and the ground with the slot.", range_m: (0.1 * MM, 10.0 * MM), of: |c| &mut c.board_thickness_m },
+];
+
+pub const SLOT_BOARD_SIZES: &[Size<SlotConfig>] = &[
+    Size { label: "Ground past ends", symbol: "Ge", help: "Board and ground past each end of the slot.", range_m: (0.5 * MM, 150.0 * MM), of: |c| &mut c.ground_past_ends_m },
+    Size { label: "Ground beside", symbol: "Gb", help: "Board and ground on both sides of the slot. The feed and its stub must fit on it.", range_m: (1.0 * MM, 150.0 * MM), of: |c| &mut c.ground_beside_m },
+];
+
 pub const ARRAY_PATCH_SIZES: &[Size<PhasedArrayConfig>] = &[
     Size { label: "Length", symbol: "L", help: "Of each patch, along x. It sets where the patches resonate.", range_m: (1.0 * MM, 60.0 * MM), of: |c| &mut c.patch_length_m },
     Size { label: "Width", symbol: "W", help: "Of each patch, along y.", range_m: (1.0 * MM, 60.0 * MM), of: |c| &mut c.patch_width_m },
@@ -250,6 +280,20 @@ impl Changes {
         }
     }
 
+    fn board(&mut self, (from_er, from_loss): (f64, f64), (to_er, to_loss): (f64, f64)) {
+        self.number("εr", from_er, to_er, plain);
+        self.number("tan δ", from_loss, to_loss, |v| format!("{v:.4}"));
+    }
+
+    fn signal(&mut self, from: &AntennaConfig, to: &AntennaConfig) {
+        self.number("port", from.z_ref_ohms(), to.z_ref_ohms(), ohms);
+        // They follow the target, but not that of a patch
+        if from.target_hz() == to.target_hz() || matches!(from, AntennaConfig::Patch(_)) {
+            self.number("max frequency", from.f_max_hz(), to.f_max_hz(), ghz);
+            self.number("run time", from.run_duration_s(), to.run_duration_s(), ns);
+        }
+    }
+
     /// Or else what the forms have below the sizes.
     fn done(self, is_same: bool) -> Vec<String> {
         if self.found.is_empty() && !is_same { vec!["the settings of 3D".to_owned()] } else { self.found }
@@ -280,9 +324,6 @@ pub fn single_changes(from: &AntennaConfig, to: &AntennaConfig, unit: LengthUnit
             changes.sizes(PATCH_SIZES, a, b);
             changes.number("εr", a.epsilon_r, b.epsilon_r, plain);
             changes.sizes(PATCH_BOARD_SIZES, a, b);
-            changes.number("port", a.z_ref_ohms, b.z_ref_ohms, ohms);
-            changes.number("max frequency", a.f_max_hz, b.f_max_hz, ghz);
-            changes.number("run time", a.run_duration_s, b.run_duration_s, ns);
         }
         (AntennaConfig::InvertedF(a), AntennaConfig::InvertedF(b)) => {
             match (a.shape, b.shape) {
@@ -291,18 +332,26 @@ pub fn single_changes(from: &AntennaConfig, to: &AntennaConfig, unit: LengthUnit
                 _ => {}
             }
             changes.number("target", a.target_hz, b.target_hz, ghz);
-            changes.number("εr", a.epsilon_r, b.epsilon_r, plain);
-            changes.number("tan δ", a.loss_tangent, b.loss_tangent, |v| format!("{v:.4}"));
+            changes.board((a.epsilon_r, a.loss_tangent), (b.epsilon_r, b.loss_tangent));
             changes.sizes(INVERTED_F_BOARD_SIZES, a, b);
-            changes.number("port", a.z_ref_ohms, b.z_ref_ohms, ohms);
-            // They follow the target
-            if a.target_hz == b.target_hz {
-                changes.number("max frequency", a.f_max_hz, b.f_max_hz, ghz);
-                changes.number("run time", a.run_duration_s, b.run_duration_s, ns);
+        }
+        (AntennaConfig::Slot(a), AntennaConfig::Slot(b)) => {
+            changes.sizes(SLOT_SIZES, a, b);
+            changes.number("target", a.target_hz, b.target_hz, ghz);
+            match (&a.feed, &b.feed) {
+                (SlotFeed::Microstrip(a), SlotFeed::Microstrip(b)) => {
+                    changes.sizes(SLOT_FEED_SIZES, a, b);
+                    changes.board((a.epsilon_r, a.loss_tangent), (b.epsilon_r, b.loss_tangent));
+                    changes.sizes(SLOT_LAYER_SIZES, a, b);
+                }
+                (a, b) if a != b => changes.found.push("another feed".to_owned()),
+                _ => {}
             }
+            changes.sizes(SLOT_BOARD_SIZES, a, b);
         }
         _ => return vec!["another kind of antenna".to_owned()],
     }
+    changes.signal(from, to);
     changes.done(from.gives_the_same(to))
 }
 

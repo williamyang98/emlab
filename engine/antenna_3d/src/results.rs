@@ -49,9 +49,10 @@ pub struct AntennaResults {
     pub port_current_a: Vec<f64>,
     /// The frequencies of [`Self::s11`] and [`Self::z_in_ohms`], in [`AntennaConfig::band_hz`]. Empty at the start of a run.
     pub freqs_hz: Vec<f64>,
-    /// At the port. For a patch that is halfway along its feed, and for an inverted-F where the feed meets the ground.
+    /// At the port. For a patch that is halfway along its feed, for an inverted-F where the feed meets the ground,
+    /// and for a slot halfway along the trace that leads to it, or in its middle if it has none.
     pub s11: Vec<Complex64>,
-    /// At the port too. The rest of a patch's feed turns it, unless the antenna is matched.
+    /// At the port too. The rest of the trace turns it, unless the antenna is matched.
     pub z_in_ohms: Vec<Complex64>,
     /// How much S11 still changed in the last 15 % of the run: the largest difference at any frequency, where 1 is all of
     /// the wave. `None` until the run is complete.
@@ -197,10 +198,10 @@ fn matched_band_hz(freqs_hz: &[f64], s11_db: &[f64], at: usize) -> Option<(f64, 
 pub struct AntennaFarField {
     /// Once round from straight up, over `x` (`phi = 0°`, then `180°`), as
     /// [`Simulation::eval_ntff_full_phi_cut`](ec_fdtd_3d::Simulation::eval_ntff_full_phi_cut) orders it. This is the
-    /// E plane of a patch, and holds the arm of an inverted-F.
+    /// E plane of a patch and the H plane of a slot, and holds the arm of an inverted-F.
     pub xz_plane: FarFieldResult,
-    /// The same over `y` (`phi = 90°`, then `270°`). This is the H plane of a patch, and goes along the board of an
-    /// inverted-F.
+    /// The same over `y` (`phi = 90°`, then `270°`). This is the H plane of a patch and the E plane of a slot, and goes
+    /// along the board of an inverted-F.
     pub yz_plane: FarFieldResult,
     /// [`SPHERE_N_THETA`] rows of [`SPHERE_N_PHI`] directions.
     pub sphere: FarFieldResult,

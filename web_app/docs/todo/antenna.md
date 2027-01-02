@@ -1,14 +1,8 @@
 # Antennas
 
-The Antenna page (`engine/page_antenna`) has a patch, an inverted-F for Bluetooth and a phased array. The first two are designs
-of `engine/antenna_3d`: an `AntennaConfig` in, S11 and the far field out. Still missing are a slot, and help with getting an antenna
-to where it should be. The steps below are in the order in which to do them.
-
-## Step D: a slot on a board
-
-- **Add a slot in the ground plane, fed by a microstrip that crosses it on the other side.** The test that we have, in
-  `ec_fdtd_scenarios/src/cases/slot_antenna.rs`, is a slot in a bare metal plate in air, fed in its middle. Move it to
-  `antenna_3d` as well, as it can be compared with a formula. Done when both are slots of `antenna_3d`, and the one on a board is a type on the page.
+The Antenna page (`engine/page_antenna`) has a patch, an inverted-F, a slot and a phased array. The first three are designs of
+`engine/antenna_3d`: an `AntennaConfig` in, S11 and the far field out. Still missing is help with getting an antenna to where it
+should be.
 
 ## Step E: extras
 
@@ -17,7 +11,7 @@ to where it should be. The steps below are in the order in which to do them.
   within 0.5 % of its target.
 - **Gain and efficiency.** A small antenna on FR4 turns part of its power into heat, which the directivity doesn't show. The solver has the loss of
   dielectrics and copper, and the power that arrives in the far field. Where: `FarFieldResult::realized_gain_dbi` in `ec_fdtd_3d/src/ntff.rs`, which
-  nothing but Python calls, and `PatchConfig::build`, which has no loss. The inverted-F has that of its board. Done when the results have both, and the efficiency of an antenna without loss is 100 % to within 3 %.
+  nothing but Python calls, and `PatchConfig::build`, which has no loss. The inverted-F and the slot have that of their board. Done when the results have both, and the efficiency of an antenna without loss is 100 % to within 3 %.
 - **A meandered inverted-F**, which takes less of the board. Where: a shape of `InvertedFShape` in `antenna_3d/src/inverted_f.rs`. Texas Instruments
   and NXP publish some with their sizes. Done when it has a measurement beside it like the straight one.
 - **Python.** `em_lab` has the array, but not the antennas of `antenna_3d`, which breaks a rule of the

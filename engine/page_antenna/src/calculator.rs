@@ -1,6 +1,6 @@
 //! The Calculator: the antenna with its sizes, and what 3D gave for it.
 
-use antenna_3d::{AntennaConfig, AntennaResults, InvertedFShape};
+use antenna_3d::{AntennaConfig, AntennaResults, InvertedFShape, SlotFeed};
 use design_runs::{Fit, RUN_3D};
 use egui::{DragValue, Ui};
 use pcb_stackup::LengthUnit;
@@ -21,7 +21,7 @@ use crate::{
     array::steering_ui,
     design::{
         ARM_SIZES, ARRAY_BOARD_SIZES, ARRAY_PATCH_SIZES, AntennaKind, INVERTED_F_BOARD_SIZES, PATCH_BOARD_SIZES, PATCH_SIZES,
-        Setup, Size,
+        SLOT_BOARD_SIZES, SLOT_FEED_SIZES, SLOT_LAYER_SIZES, SLOT_SIZES, Setup, Size,
     },
     drawing::Drawing,
     plots,
@@ -65,6 +65,12 @@ fn number_ui(ui: &mut Ui, cells: &mut Cells, label: (&str, &str), help: &str, fi
 fn permittivity_ui(ui: &mut Ui, cells: &mut Cells, epsilon_r: &mut f64) {
     let help = "How much the board slows the waves. More makes the antenna resonate lower.";
     number_ui(ui, cells, ("Permittivity", "εr"), help, DragValue::new(epsilon_r).speed(0.01).range(1.0..=15.0).max_decimals(3));
+}
+
+fn loss_tangent_ui(ui: &mut Ui, cells: &mut Cells, loss_tangent: &mut f64) {
+    let help = "How much of the field the board turns into heat. FR4 has about 0.02.";
+    let field = DragValue::new(loss_tangent).speed(0.0005).range(0.0..=0.1).max_decimals(4);
+    number_ui(ui, cells, ("Loss tangent", "tan δ"), help, field);
 }
 
 /// The port, the pulse and the time of a run. Not for an array, which is driven at one frequency.
@@ -233,6 +239,7 @@ impl AntennaPage {
         match self.design.kind {
             AntennaKind::Patch => self.patch_panels(ui),
             AntennaKind::InvertedF => self.inverted_f_panels(ui),
+            AntennaKind::Slot => self.slot_panels(ui),
             AntennaKind::Array => self.array_panels(ui),
         }
     }
@@ -311,13 +318,48 @@ impl AntennaPage {
         self.sizes_panel(ui, "Board", false, |page, ui| {
             let mut cells = Cells::new(ui, "board");
             permittivity_ui(ui, &mut cells, &mut page.design.inverted_f.epsilon_r);
-            let help = "How much of the field the board turns into heat. FR4 has about 0.02.";
-            let field = DragValue::new(&mut page.design.inverted_f.loss_tangent).speed(0.0005).range(0.0..=0.1).max_decimals(4);
-            number_ui(ui, &mut cells, ("Loss tangent", "tan δ"), help, field);
+            loss_tangent_ui(ui, &mut cells, &mut page.design.inverted_f.loss_tangent);
             sizes_ui(ui, &mut cells, page.unit, INVERTED_F_BOARD_SIZES, &mut page.design.inverted_f, &first, problem);
             cells
         });
         let config = &mut self.design.inverted_f;
+        signal_panel(ui, &mut config.z_ref_ohms, &mut config.f_max_hz, &mut config.run_duration_s);
+        self.mesher_panel(ui);
+    }
+
+    fn slot_panels(&mut self, ui: &mut Ui) {
+        let first = antenna_3d::SlotConfig::bluetooth();
+        let first_line = antenna_3d::SlotMicrostrip::bluetooth();
+        let problem = |c: &antenna_3d::SlotConfig| c.validate().err();
+        let problem_of_line = |slot: &antenna_3d::SlotConfig| {
+            let slot = slot.clone();
+            move |line: &antenna_3d::SlotMicrostrip| {
+                antenna_3d::SlotConfig { feed: SlotFeed::Microstrip(*line), ..slot.clone() }.validate().err()
+            }
+        };
+        self.sizes_panel(ui, "Slot", true, |page, ui| {
+            let mut cells = Cells::new(ui, "slot");
+            let slot = &mut page.design.slot;
+            sizes_ui(ui, &mut cells, page.unit, SLOT_SIZES, slot, &first, problem);
+            let problem = problem_of_line(slot);
+            if let SlotFeed::Microstrip(line) = &mut slot.feed {
+                sizes_ui(ui, &mut cells, page.unit, SLOT_FEED_SIZES, line, &first_line, problem);
+            }
+            cells
+        });
+        self.sizes_panel(ui, "Board", false, |page, ui| {
+            let mut cells = Cells::new(ui, "board");
+            let slot = &mut page.design.slot;
+            let problem_of_line = problem_of_line(slot);
+            if let SlotFeed::Microstrip(line) = &mut slot.feed {
+                permittivity_ui(ui, &mut cells, &mut line.epsilon_r);
+                loss_tangent_ui(ui, &mut cells, &mut line.loss_tangent);
+                sizes_ui(ui, &mut cells, page.unit, SLOT_LAYER_SIZES, line, &first_line, problem_of_line);
+            }
+            sizes_ui(ui, &mut cells, page.unit, SLOT_BOARD_SIZES, slot, &first, problem);
+            cells
+        });
+        let config = &mut self.design.slot;
         signal_panel(ui, &mut config.z_ref_ohms, &mut config.f_max_hz, &mut config.run_duration_s);
         self.mesher_panel(ui);
     }
@@ -371,6 +413,10 @@ impl AntennaPage {
                     };
                     mesher_fields(&mut c.resolution_m, (0.2e-3, 3.0e-3), vec![edge], &mut c.pml_cells)
                 }
+                AntennaKind::Slot => {
+                    let c = &mut self.design.slot;
+                    mesher_fields(&mut c.resolution_m, (0.2e-3, 3.0e-3), Vec::new(), &mut c.pml_cells)
+                }
                 AntennaKind::Array => {
                     let c = &mut self.design.array;
                     let domain = vec![
@@ -410,7 +456,7 @@ impl AntennaPage {
     fn numbers_ui(&mut self, ui: &mut Ui) {
         let (label, help) = match self.design.kind {
             AntennaKind::Array => ("Frequency", "The one that all patches are driven at"),
-            AntennaKind::InvertedF => {
+            AntennaKind::InvertedF | AntennaKind::Slot => {
                 ("Target frequency", "What the antenna is for. The highest frequency and the run time follow it")
             }
             AntennaKind::Patch => ("Target frequency", "What the antenna is for. Changing it needs no new run"),
@@ -519,6 +565,19 @@ impl AntennaPage {
                     ("Arm and height", unit.format(config.shape.length_m() + config.shape.height_m())),
                     ("Board", format!("{} × {}", unit.format(config.board_width_m), unit.format(config.board_length_m()))),
                 ]);
+            }
+            AntennaKind::Slot => {
+                let (length, width) = design.slot.ground_size_m();
+                let mut rows = vec![("Half a wavelength in air", unit.format(0.5 * C0_SI / design.slot.target_hz))];
+                if let SlotFeed::Microstrip(line) = &design.slot.feed
+                    && let Ok(feed) = line.feed_line()
+                {
+                    let quarter_m = 0.25 * feed.phase_velocity_m_s / design.slot.target_hz;
+                    rows.push(("Quarter of one on the feed", unit.format(quarter_m)));
+                    rows.push(("Feed line by formula", format!("{:.1} Ω", feed.z0_ohms)));
+                }
+                rows.push(("Board", format!("{} × {}", unit.format(length), unit.format(width))));
+                facts_ui(ui, &rows);
             }
             AntennaKind::Array => {
                 let (length, width) = design.array.ground_size_m();

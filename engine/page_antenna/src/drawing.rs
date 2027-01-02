@@ -1,6 +1,6 @@
 //! The antenna from above, to scale. It shows the shapes that are simulated, so it can't differ from them.
 
-use antenna_3d::AntennaConfig;
+use antenna_3d::{AntennaConfig, SlotConfig, SlotFeed};
 use ec_fdtd_3d::{ContinuousScene, SceneId};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};
@@ -89,6 +89,8 @@ impl Drawing {
                 // Below the board. An antenna at the end of a board has ground on top too, which hides it
                 "ground" if kind != AntennaKind::InvertedF => Part::Ground,
                 "ground" => return None,
+                // It shows the board above it
+                "slot" => Part::Board,
                 _ if label.starts_with("ground_top") => Part::Ground,
                 _ => Part::Copper,
             };
@@ -302,7 +304,33 @@ fn single_views(config: &AntennaConfig) -> Vec<View> {
                 View { area: board, dimensions: board_sizes, share: 0.45 },
             ]
         }
+        AntennaConfig::Slot(c) => vec![slot_view(c)],
     }
+}
+
+/// Of a slot with a trace that crosses it.
+fn slot_view(c: &SlotConfig) -> View {
+    let (width, height) = c.ground_size_m();
+    let [x, y] = c.slot_center_m();
+    let (left, right) = (x - 0.5 * c.slot_length_m, x + 0.5 * c.slot_length_m);
+    let (bottom, top) = (y - 0.5 * c.slot_width_m, y + 0.5 * c.slot_width_m);
+    let mut dimensions = vec![
+        size("L", [left, height], [right, height], UP),
+        size("W", [width, bottom], [width, top], RIGHT),
+        minor("Ge", [0.0, y], [left, y]),
+        minor("Gb", [x, top], [x, height]),
+    ];
+    if let SlotFeed::Microstrip(line) = &c.feed {
+        let feed = x + line.feed_offset_m;
+        let (edge, end) = (feed + 0.5 * line.feed_width_m, y + line.stub_length_m);
+        let (below, beside) = (y - 0.3 * c.ground_beside_m, edge + 0.5 * line.feed_width_m);
+        dimensions.extend([
+            size("O", [x, below], [feed, below], Vec2::ZERO),
+            size("Ls", [beside, y], [beside, end], Vec2::ZERO),
+            minor("Wf", [edge - line.feed_width_m, 0.5 * y], [edge, 0.5 * y]),
+        ]);
+    }
+    View { area: Area { min: [0.0; 2], max: [width, height] }, dimensions, share: 1.0 }
 }
 
 fn array_view(c: &PhasedArrayConfig) -> View {
@@ -329,7 +357,8 @@ fn array_view(c: &PhasedArrayConfig) -> View {
 mod tests {
     use super::*;
     use crate::design::{
-        ARM_SIZES, ARRAY_BOARD_SIZES, ARRAY_PATCH_SIZES, INVERTED_F_BOARD_SIZES, PATCH_BOARD_SIZES, PATCH_SIZES, Setup, Size,
+        ARM_SIZES, ARRAY_BOARD_SIZES, ARRAY_PATCH_SIZES, INVERTED_F_BOARD_SIZES, PATCH_BOARD_SIZES, PATCH_SIZES,
+        SLOT_BOARD_SIZES, SLOT_FEED_SIZES, SLOT_SIZES, Setup, Size,
     };
 
     fn check<C: Clone>(drawing: &Drawing, sizes: &[Size<C>], config: &C) {
@@ -357,6 +386,12 @@ mod tests {
                     if let antenna_3d::InvertedFShape::Straight(arm) = &design.inverted_f.shape {
                         check(&drawing, ARM_SIZES, arm);
                     }
+                }
+                AntennaKind::Slot => {
+                    check(&drawing, SLOT_SIZES, &design.slot);
+                    check(&drawing, SLOT_BOARD_SIZES, &design.slot);
+                    let SlotFeed::Microstrip(line) = &design.slot.feed else { panic!("{} has no trace", setup.name) };
+                    check(&drawing, SLOT_FEED_SIZES, line);
                 }
                 AntennaKind::Array => {
                     check(&drawing, ARRAY_PATCH_SIZES, &design.array);

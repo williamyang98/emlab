@@ -1,8 +1,7 @@
 //! The Antenna page of the workbench: an antenna made of traces on a board, and what a 3D simulation gives for it. It is
-//! a patch, an inverted-F or a phased array of patches.
+//! a patch, an inverted-F, a slot or a phased array of patches.
 //!
-//! 3D runs when it is asked to, and goes on whichever tab shows. A patch and an inverted-F are driven with a pulse, once
-//! ([`fdtd`]). An array is driven with a sine, so that its beam can be steered while it runs ([`mod@array`]).
+//! 3D runs when it is asked to, and goes on whichever tab shows. A single antenna is driven with a pulse, once ([`fdtd`]). An array is driven with a sine, so that its beam can be steered while it runs ([`mod@array`]).
 
 pub mod array;
 mod calculator;
@@ -50,7 +49,7 @@ impl Tab {
     }
 }
 
-/// What 3D gave for a patch or an inverted-F.
+/// What 3D gave for a single antenna.
 struct SingleRun<'a> {
     /// With the target of the design, if the results are of it.
     config: AntennaConfig,
@@ -70,7 +69,7 @@ pub struct AntennaPage {
     marked: Option<String>,
     /// Of the last design that can be made.
     drawing: Option<Drawing>,
-    /// The run of a patch or an inverted-F.
+    /// The run of a single antenna.
     single: Lazy3d<Antenna3d>,
     array: LazyShell<ArrayDriver>,
     /// Why there is no [`Self::array`], and for which design.

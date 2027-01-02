@@ -23,6 +23,7 @@ fn harness(kind: AntennaKind) -> Page {
     design.patch.resolution_m = 0.45e-3;
     design.inverted_f.resolution_m = 1.5e-3;
     design.inverted_f.edge_cell_m = 0.5e-3;
+    design.slot.resolution_m = 1.6e-3;
     design.array.nx_elements = 2;
     design.array.ny_elements = 2;
     let mut h = Harness::builder()
@@ -115,6 +116,18 @@ fn gpu_an_edit_makes_the_results_outdated_and_they_can_be_restored() {
     h.state_mut().design_mut().kind = AntennaKind::Patch;
     h.run_steps(3);
     assert_eq!(chip(&h), "Up to date");
+}
+
+#[test]
+fn gpu_a_slot_is_simulated_and_its_feed_can_be_moved() {
+    let mut h = harness(AntennaKind::Slot);
+    run(&mut h);
+    assert!(shows(&h, "dBi") && shows(&h, "Feed offset"));
+    let antenna_3d::SlotFeed::Microstrip(line) = &mut h.state_mut().design_mut().slot.feed else { panic!() };
+    line.feed_offset_m = 15.0e-3;
+    h.run_steps(3);
+    assert_eq!(chip(&h), "Outdated");
+    assert!(shows(&h, "O 17.00 → 15.00 mm"));
 }
 
 #[test]

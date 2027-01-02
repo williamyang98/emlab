@@ -1,4 +1,4 @@
-//! The 3D run of a patch or an inverted-F. That of an array is in [`crate::array`].
+//! The 3D run of every antenna but the array. That of an array is in [`crate::array`].
 
 use antenna_3d::{AntennaConfig, AntennaResults, AntennaRun, AntennaSimulation};
 use design_runs::Solver3d;
@@ -22,6 +22,7 @@ fn name(config: &AntennaConfig) -> &'static str {
     match config {
         AntennaConfig::Patch(_) => "Patch Antenna",
         AntennaConfig::InvertedF(_) => "Inverted-F Antenna",
+        AntennaConfig::Slot(_) => "Slot Antenna",
     }
 }
 

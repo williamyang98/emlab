@@ -34,7 +34,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/line_design` | Shared design of a trace or pair: config, presets, sizes to search over, and the settings of its 2D and 3D solver |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
 | `engine/via_3d` | Design: vias, in 3D, with their optimiser |
-| `engine/antenna_3d` | Design: single antennas on a board, in 3D: a patch and an inverted-F |
+| `engine/antenna_3d` | Design: single antennas on a board, in 3D: a patch, an inverted-F and a slot |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
 | `engine/planar_mom` | What hatched planes change on a line: a planar method of moments (MoM) for one period of the hatch, on the CPU, as a job of `job_pool` |
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair, with solid or hatched planes |
@@ -58,7 +58,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/page_tests` | The Tests page: a summary that runs all validation tests, with the two pages below as its other parts |
 | `engine/page_tests_2d` | Shows a 2D electrostatic validation scenario, with its fields and mesh |
 | `engine/page_tests_3d` | Shows a 3D EC-FDTD validation scenario, with its plots, fields and mesh |
-| `engine/page_antenna` | The Antenna page: a patch, an inverted-F or a phased array, simulated in 3D |
+| `engine/page_antenna` | The Antenna page: a patch, an inverted-F, a slot or a phased array, simulated in 3D |
 | `engine/page_line` | The Transmission Line page: one design, solved in 2D and in 3D, with the results of both beside each other |
 | `engine/page_pcb` | The PCB Import page: the board in 2D and 3D, the impedance of its traces, and what a current does to it |
 | `engine/page_via` | The Via page: one design, solved in 2.5D and in 3D, with the results of both beside each other |

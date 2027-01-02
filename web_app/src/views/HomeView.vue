@@ -27,8 +27,8 @@ const WORKBENCH_CARDS: Card[] = [
   {
     href: "app/#/antenna",
     title: "Antenna Designer",
-    text: "Design an inverted-F for Bluetooth, a patch or a phased array, and simulate it with 3D FDTD. See its "
-      + "S11, impedance and pattern, and steer the beam of an array live.",
+    text: "Design an inverted-F for Bluetooth, a patch, a slot or a phased array, and simulate it with 3D FDTD. See "
+      + "its S11, impedance and pattern, and steer the beam of an array live.",
     action: "Open Antenna",
   },
   {

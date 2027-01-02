@@ -2,7 +2,7 @@
 
 use ec_fdtd_3d::{ContinuousScene, DiscreteScene, MeshReport, Mesher};
 
-use crate::{InvertedFConfig, PatchConfig};
+use crate::{InvertedFConfig, PatchConfig, SlotConfig};
 
 /// The label of the port that S11 is measured at.
 pub(crate) const PORT: &str = "port1";
@@ -16,6 +16,7 @@ pub(crate) const FAR_FIELD_BOX: &str = "huygens_box";
 pub enum AntennaConfig {
     Patch(PatchConfig),
     InvertedF(InvertedFConfig),
+    Slot(SlotConfig),
 }
 
 impl From<PatchConfig> for AntennaConfig {
@@ -30,6 +31,12 @@ impl From<InvertedFConfig> for AntennaConfig {
     }
 }
 
+impl From<SlotConfig> for AntennaConfig {
+    fn from(config: SlotConfig) -> Self {
+        Self::Slot(config)
+    }
+}
+
 impl AntennaConfig {
     /// The antenna in metres. [`AntennaSimulation`](crate::AntennaSimulation) finds what it needs by these labels:
     /// - The port that S11 is measured at: `"port1"`. It is a lumped port with its own source, or a plane on a line
@@ -39,6 +46,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.build(),
             Self::InvertedF(config) => config.build(),
+            Self::Slot(config) => config.build(),
         }
     }
 
@@ -46,6 +54,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.mesher(),
             Self::InvertedF(config) => config.mesher(),
+            Self::Slot(config) => config.mesher(),
         }
     }
 
@@ -62,6 +71,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.target_hz,
             Self::InvertedF(config) => config.target_hz,
+            Self::Slot(config) => config.target_hz,
         }
     }
 
@@ -77,6 +87,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.validate(),
             Self::InvertedF(config) => config.validate(),
+            Self::Slot(config) => config.validate(),
         }
     }
 
@@ -85,6 +96,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.estimated_resonance_hz(),
             Self::InvertedF(config) => config.target_hz,
+            Self::Slot(config) => config.target_hz,
         }
     }
 
@@ -93,6 +105,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.band_hz(),
             Self::InvertedF(config) => config.band_hz(),
+            Self::Slot(config) => config.band_hz(),
         }
     }
 
@@ -101,6 +114,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.f_max_hz,
             Self::InvertedF(config) => config.f_max_hz,
+            Self::Slot(config) => config.f_max_hz,
         }
     }
 
@@ -109,6 +123,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.z_ref_ohms,
             Self::InvertedF(config) => config.z_ref_ohms,
+            Self::Slot(config) => config.z_ref_ohms,
         }
     }
 
@@ -117,6 +132,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.run_duration_s,
             Self::InvertedF(config) => config.run_duration_s,
+            Self::Slot(config) => config.run_duration_s,
         }
     }
 
@@ -125,6 +141,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(config) => config.port_center_m(),
             Self::InvertedF(config) => config.port_center_m(),
+            Self::Slot(config) => config.port_center_m(),
         }
     }
 }

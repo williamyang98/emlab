@@ -11,6 +11,7 @@ impl AntennaConfig {
         match self {
             Self::Patch(_) => ["E-Plane (XZ, φ=0°/180°)", "H-Plane (YZ, φ=90°/270°)"],
             Self::InvertedF(_) => ["Along the arm (XZ, φ=0°/180°)", "Along the board (YZ, φ=90°/270°)"],
+            Self::Slot(_) => ["Along the slot, H-Plane (XZ, φ=0°/180°)", "Across the slot, E-Plane (YZ, φ=90°/270°)"],
         }
     }
 }
